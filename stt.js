@@ -40,6 +40,7 @@
     let interimStartMs = null; // 현재 발화의 추정 시작 시간
     let lastFinal = null;      // { text, at, sessionId }
     let stopResolve = null;
+    let pendingInterim = '';   // 아직 확정되지 않은 임시 자막
     let lastEndMs = 0;         // 직전 확정문의 종료 시간(추정 시작 시간이 겹치지 않게 한다)
 
     function setState(state, detail) {
@@ -61,7 +62,7 @@
         finalIndex = i;
         if (!text) continue;
         const now = handlers.now();
-        if (lastFinal && lastFinal.text === text && now - lastFinal.at < 3000) continue;
+        if (lastFinal && lastFinal.text === text && (lastFinal.sessionId === sessionId || now - lastFinal.at < 3000)) continue;
         // 일부 모바일 브라우저는 같은 발화를 누적된 최종 결과로 다시 보낸다 → 앞 문장을 갱신한다.
         const extendsPrevious = !!lastFinal && lastFinal.sessionId === sessionId &&
           text.length > lastFinal.text.length && text.indexOf(lastFinal.text) === 0;
@@ -77,6 +78,7 @@
         interimStartMs = null;
       }
       if (interim && interimStartMs == null) interimStartMs = handlers.now();
+      pendingInterim = interim;
       handlers.onInterim(interim);
     }
 
@@ -93,6 +95,19 @@
 
     function onEnd() {
       rec = null;
+      // 확정되지 못하고 인식이 끝난 임시 자막은 버리지 않고 확정문으로 저장한다.
+      if (pendingInterim && !(lastFinal && lastFinal.text === pendingInterim)) {
+        const now = handlers.now();
+        handlers.onFinal({
+          text: pendingInterim,
+          startMs: Math.min(now, Math.max(lastEndMs, interimStartMs != null ? interimStartMs : now - 3000)),
+          endMs: now,
+          replacesPrevious: false,
+        });
+        lastFinal = { text: pendingInterim, at: now, sessionId };
+        lastEndMs = now;
+      }
+      pendingInterim = '';
       interimStartMs = null;
       handlers.onInterim('');
       const error = lastError;

@@ -111,7 +111,7 @@
     const dateText = started && !isNaN(started)
       ? started.getFullYear() + '.' + pad(started.getMonth() + 1) + '.' + pad(started.getDate()) + ' ' + pad(started.getHours()) + ':' + pad(started.getMinutes())
       : '미확인';
-    const durationMs = meeting.audio ? meeting.audio.durationMs : 0;
+    const durationMs = meeting.totalMs || (meeting.audio ? meeting.audio.durationMs : 0);
 
     const out = [];
     const limited = (list, max, render) => {
@@ -122,7 +122,7 @@
     out.push('# ' + (meeting.title || '회의') + ' 회의록', '');
     out.push('> 자동 작성 초안(추출형)입니다. 생성형 AI 요약이 아니라 확정 자막에서 문장을 골라 정리한 것이므로, 반드시 검토 후 수정하십시오.', '');
     out.push('- 일시: ' + dateText);
-    out.push('- 실제 녹음 시간: ' + formatTime(durationMs) + (meeting.audio && meeting.audio.incomplete ? ' (복구된 녹음, 추정)' : ''));
+    out.push('- ' + (meeting.audio && meeting.audio.captionOnly ? '기록 시간: ' : '실제 녹음 시간: ') + formatTime(durationMs) + (meeting.audio && meeting.audio.incomplete ? ' (복구된 녹음, 추정)' : ''));
     out.push('- 참석자: 미확인');
     out.push('- 근거 자막: 확정 자막 ' + items.length + '문장', '');
 

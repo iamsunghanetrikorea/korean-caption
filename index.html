@@ -47,11 +47,12 @@
             <span id="stt-status" class="chip"></span>
             <span id="save-status" class="chip"></span>
           </p>
-          <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
+          <div id="meter-box" class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
           <p id="meter-note" class="hint" hidden>입력 레벨을 표시할 수 없습니다.</p>
           <p id="filename" class="filename"></p>
         </div>
 
+        <p id="device-note" class="hint center" hidden>이 폰에서는 자막만 기록합니다(음성 파일 없음).</p>
         <button id="btn-start" type="button" class="btn primary big">● 녹음 시작</button>
         <button id="btn-stop" type="button" class="btn danger big" hidden>■ 녹음 중지</button>
       </div>
@@ -114,6 +115,7 @@
     <section id="view-history" class="view" hidden>
       <div class="panel">
         <p id="storage-info" class="hint"></p>
+        <p id="version" class="hint"></p>
         <p class="hint">기록은 이 브라우저 내부에만 보관됩니다. 브라우저 데이터 삭제나 용량 한도로 사라질 수 있으니 중요한 회의는 파일로 내려받아 두십시오.</p>
         <button id="btn-back" type="button" class="btn">← 돌아가기</button>
       </div>
