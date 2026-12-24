@@ -46,6 +46,34 @@
       });
     },
 
+    // 라인인: 외부 입력의 소리를 보정(자동 음량·소음 억제·울림 제거) 없이 그대로 받는다.
+    openLineIn() {
+      return navigator.mediaDevices.getUserMedia({
+        audio: {
+          autoGainControl: { ideal: false },
+          noiseSuppression: { ideal: false },
+          echoCancellation: { ideal: false },
+        },
+      }).catch((err) => {
+        if (err && (err.name === 'OverconstrainedError' || err.name === 'TypeError')) {
+          return navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+        throw err;
+      });
+    },
+
+    // 라인인(PC): 사용자가 고른 탭·화면에서 재생되는 소리를 받는다. 화면 영상은 쓰지 않는다.
+    canCapture() {
+      return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+    },
+    openCapture() {
+      return navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
+        systemAudio: 'include',
+      });
+    },
+
     // 음성 레벨 자동 조정이 실제로 적용됐는지. 알 수 없으면 null.
     autoGainState(stream) {
       try {
@@ -62,6 +90,8 @@
     },
 
     createRecorder(stream, format, handlers) {
+      // 화면 공유로 받은 스트림에는 영상 트랙도 있으므로 소리만 녹음한다.
+      if (stream.getVideoTracks().length) stream = new MediaStream(stream.getAudioTracks());
       const rec = new MediaRecorder(stream, { mimeType: format.mimeType, audioBitsPerSecond: BITRATE });
       let resolveStopped;
       const stopped = new Promise((r) => { resolveStopped = r; });
@@ -94,7 +124,7 @@
       let ctx, timer;
       try {
         ctx = new Ctx();
-        const source = ctx.createMediaStreamSource(stream);
+        const source = ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 1024;
         analyser.smoothingTimeConstant = 0.3;

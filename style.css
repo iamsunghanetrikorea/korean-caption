@@ -177,3 +177,22 @@ html.flipped body { height: 100vh; height: 100dvh; min-height: 0; transform: rot
 html.flipped main { overflow-y: auto; -webkit-overflow-scrolling: touch; }
 html.flipped .view { flex: 1 0 auto; }
 html.flipped .topbar { padding-top: 0.6rem; padding-bottom: calc(0.6rem + env(safe-area-inset-bottom)); }
+
+/* ---------- 설정 화면의 선택 버튼 ---------- */
+.btn.choice[aria-pressed="true"] { background: var(--primary); color: var(--primary-text); }
+.btn.wide { width: 100%; }
+#lang-buttons .btn, #input-buttons .btn { flex: 1 1 5rem; padding-left: 0.4rem; padding-right: 0.4rem; }
+.topbar .btn.small { padding: 0.3rem 0.6rem; }
+.topbar h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- 축소 모드: 자막 화면만 표시 ---------- */
+.compact-bar { display: none; }
+html.compact body[data-view="record"] .topbar,
+html.compact body[data-view="record"] #view-record > .panel,
+html.compact body[data-view="record"] .captions-wrap > h2 { display: none; }
+html.compact body[data-view="record"] .captions-wrap { min-height: 0; padding: 0.3rem 0.6rem 0; padding-top: calc(0.3rem + env(safe-area-inset-top)); }
+html.compact body[data-view="record"] .compact-bar { display: flex; align-items: center; gap: 0.4rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--line); }
+html.compact.flipped body[data-view="record"] .captions-wrap { padding-top: 0.3rem; }
+.c-status { flex: 1; min-width: 0; font-size: 0.95rem; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-status.recording { color: var(--danger); }
+.compact-bar .btn.small { min-height: 2.2rem; padding: 0.1rem 0.6rem; font-size: 0.95rem; }

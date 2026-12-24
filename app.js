@@ -12,8 +12,24 @@
   // 안드로이드 Chrome은 녹음(getUserMedia)이 켜져 있으면 음성 인식이 마이크 소리를 받지 못한다.
   // 이런 기기에서는 마이크를 녹음에 쓰지 않고 자막만 기록한다(음성 파일 없음).
   const CAPTION_ONLY = stt.supported && /Android/i.test(navigator.userAgent);
-  const VERSION = '2026-12-24.14';
+  const VERSION = '2026-12-24.15';
   const IDLE_TEXT = CAPTION_ONLY ? '자막 대기' : '녹음 대기';
+
+  // 설정: 자막 언어와 입력 모드. 이 브라우저에 기억한다. 기본은 한국어, 마이크.
+  const LANGS = { 'ko-KR': '한국어', 'zh-CN': '중국어', 'en-US': '영어' };
+  const INPUTS = { mic: '마이크', line: '라인인' };
+  const prefs = { lang: 'ko-KR', input: 'mic' };
+  try {
+    const lang = localStorage.getItem('kc-lang');
+    const input = localStorage.getItem('kc-input');
+    if (LANGS[lang]) prefs.lang = lang;
+    if (INPUTS[input]) prefs.input = input;
+  } catch (e) { /* 저장소를 못 쓰면 기본값 */ }
+  // 라인인에서 탭·화면 소리를 직접 받아 인식할 수 있는 환경(PC 브라우저)
+  const CAN_CAPTURE = !CAPTION_ONLY && stt.trackInput && audio.canCapture();
+  function idleHint() {
+    return (CAPTION_ONLY ? '자막을 시작하면 ' : '녹음을 시작하면 ') + LANGS[prefs.lang] + ' 자막이 여기에 나타납니다.';
+  }
 
   function durationOf(m) { return m.totalMs || (m.audio && m.audio.durationMs) || 0; }
 
@@ -25,10 +41,11 @@
 
   function show(view) {
     ['record', 'done', 'history'].forEach((v) => { $('view-' + v).hidden = v !== view; });
+    document.body.dataset.view = view;
     if (view !== 'history') lastView = view;
     if (view === 'record') refreshKnownMeetings();
     $('app-title').textContent = view === 'done' && current ? current.meeting.title
-      : view === 'history' ? '기록' : '한국어자막';
+      : view === 'history' ? '설정' : '한국어자막';
     window.scrollTo(0, 0);
     document.querySelector('main').scrollTop = 0;
   }
@@ -81,9 +98,14 @@
   // 음성 인식 결과에는 문장부호가 거의 없어 어미로 문장 경계를 추정한다.
   const QUESTION_END = /(습니까|입니까|합니까|됩니까|[가-힣]까요|[가-힣]나요|인가요|는가요|을까|할까|될까)$/;
   const SENTENCE_BREAK = /(습니다|입니다|합니다|됩니다|습니까|입니까|합니까|됩니까|했어요|었어요|았어요|해요|에요|예요|세요|네요|군요|거든요|까요|겠죠|이죠|하죠)(\s+)(?=[가-힣A-Za-z0-9])/g;
-  function endSentence(text) {
+  function endSentence(text, lang) {
     let t = String(text || '').replace(/\s+/g, ' ').trim();
     if (!t) return t;
+    if (lang && lang.indexOf('ko') !== 0) {
+      // 중국어·영어: 어미로 문장을 나누지 않고 끝에 종료점만 붙인다.
+      if (/[.?!。？！…,，;:]$/.test(t)) return t;
+      return t + (lang.indexOf('zh') === 0 ? '。' : '.');
+    }
     t = t.replace(SENTENCE_BREAK, (m, ending) => ending + (QUESTION_END.test(ending) ? '? ' : '. '));
     if (/[.?!。？！…]$/.test(t)) return t;
     return t + (QUESTION_END.test(t) ? '?' : '.');
@@ -186,6 +208,25 @@
       }
 
       const limitMin = Number($('limit').value);
+      const lineIn = prefs.input === 'line';
+      // 라인인(PC): 공유할 탭·화면을 고르게 하고 그 소리를 자막 인식과 녹음에 쓴다.
+      let captured = null;
+      if (lineIn && CAN_CAPTURE) {
+        try {
+          captured = await audio.openCapture();
+        } catch (err) {
+          notice('라인인 입력을 고르지 않아 시작하지 않았습니다. 다시 시작해 소리를 받을 탭이나 화면을 선택하십시오.');
+          return;
+        }
+        if (!captured.getAudioTracks().length) {
+          audio.stopStream(captured);
+          await ask('소리가 공유되지 않았습니다', [
+            '선택한 화면에서 소리를 받지 못했습니다.',
+            '다시 시작한 뒤 영상이 재생되는 탭을 고르고 "탭 오디오도 공유"를 켜십시오.',
+          ], okButton);
+          return;
+        }
+      }
       // 확인 창 없이 바로 시작한다. 용량 부족은 녹음을 막지 않고 안내만 한다.
       storage.estimate().then((est) => {
         const need = limitMin ? (limitMin / 60) * BYTES_PER_HOUR * 1.3 : 0;
@@ -196,12 +237,12 @@
 
       // 자막 인식을 버튼을 누른 동작 안에서 가장 먼저 시작한다.
       // (모바일은 먼저 시작한 쪽이 마이크 소리를 받고, iOS는 사용자 동작 안에서만 인식을 시작할 수 있다.)
-      const s = createSession(format, limitMin);
+      const s = createSession(format, limitMin, captured ? captured.getAudioTracks()[0] : null);
       if (CAPTION_ONLY) { requestWakeLock(s); return; } // 자막만 기록: 마이크는 음성 인식만 사용
 
       let stream;
       try {
-        stream = await audio.openMic();
+        stream = captured || await (lineIn ? audio.openLineIn() : audio.openMic());
       } catch (err) {
         await abortSession(s);
         await ask('마이크를 사용할 수 없습니다', [micErrorText(err)], okButton);
@@ -221,7 +262,7 @@
   }
 
   // 기다림 없이(동기) 회의 기록과 화면을 만들고 자막 인식을 시작한다.
-  function createSession(format, limitMin) {
+  function createSession(format, limitMin, sttTrack) {
     const now = new Date();
     const p = util.pad;
     const userTitle = $('title').value.trim();
@@ -231,7 +272,8 @@
     const meeting = {
       id: uuid(),
       title,
-      language: 'ko-KR',
+      language: prefs.lang,
+      inputMode: prefs.input,
       startedAt: now.toISOString(),
       durationLimitMinutes: limitMin,
       status: 'recording',
@@ -291,7 +333,7 @@
     $('btn-history').disabled = true;
     $('caption-list').textContent = '';
     $('caption-empty').hidden = false;
-    $('caption-empty').textContent = stt.supported ? '말소리가 인식되면 자막이 여기에 나타납니다.' : '이 브라우저는 실시간 자막을 지원하지 않아 녹음만 진행 중입니다.';
+    $('caption-empty').textContent = stt.supported ? '말소리가 인식되면 ' + LANGS[prefs.lang] + ' 자막이 여기에 나타납니다.' : '이 브라우저는 실시간 자막을 지원하지 않아 녹음만 진행 중입니다.';
     setChip($('save-status'), '자동 저장 대기', '');
     $('meter-note').hidden = true;
 
@@ -301,7 +343,7 @@
         onInterim: (text) => onInterim(s, text),
         onFinal: (result) => onFinal(s, result),
         onState: (state, detail) => onSttState(s, state, detail),
-      });
+      }, { lang: prefs.lang, track: sttTrack, lineIn: prefs.input === 'line' });
       s.stt.start();
     } else {
       setChip($('stt-status'), '자막 미지원', 'bad');
@@ -320,7 +362,7 @@
       onError: () => stopRecording('녹음 중 오류가 발생해 녹음을 종료했습니다.'),
     });
     stream.getAudioTracks().forEach((track) => {
-      track.addEventListener('ended', () => { if (!s.captionOnly) stopRecording('마이크 연결이 끊겨 녹음을 종료했습니다.'); });
+      track.addEventListener('ended', () => { if (!s.captionOnly) stopRecording((s.meeting.inputMode === 'line' ? '입력 소리 연결' : '마이크 연결') + '이 끊겨 녹음을 종료했습니다.'); });
     });
     s.recorder.start();
     if (s.segSeq === 0) s.startAt = Date.now(); // 권한 대기 시간은 녹음 시간에서 뺀다
@@ -388,6 +430,7 @@
     if (session !== s || s.stopping) return;
     const elapsed = s.elapsed();
     $('timer').textContent = fmt(elapsed);
+    syncCompactBar();
     const limit = s.meeting.durationLimitMinutes * 60000;
     if (limit && elapsed >= limit) {
       stopRecording('설정한 녹음 시간(' + $('limit').selectedOptions[0].textContent + ')에 도달해 녹음을 종료하고 저장했습니다.');
@@ -505,14 +548,14 @@
     // 같은 발화의 누적 재전송이면 새 문장을 추가하지 않고 직전 문장을 갱신한다.
     if (result.replacesPrevious && s.lastFinal) {
       const { seg, el } = s.lastFinal;
-      seg.rawText = endSentence(result.text);
+      seg.rawText = result.cut ? result.text : endSentence(result.text, s.meeting.language);
       seg.endMs = result.endMs;
       el.querySelector('.seg-text').textContent = byLine(seg.rawText);
       saveSegment(s, seg);
       if (s.autoScroll) scrollToLatest(s);
       return;
     }
-    s.lastFinal = addSegment(s, { startMs: result.startMs, endMs: result.endMs, rawText: endSentence(result.text) });
+    s.lastFinal = addSegment(s, { startMs: result.startMs, endMs: result.endMs, rawText: result.cut ? result.text : endSentence(result.text, s.meeting.language) });
     s.meeting.segmentCount += 1;
   }
 
@@ -572,6 +615,7 @@
     s.stopping = true;
     clearInterval(s.timer);
     $('btn-stop').disabled = true;
+    syncCompactBar();
     $('rec-status').textContent = '저장 중…';
     $('rec-status').classList.remove('recording');
     $('modal').hidden = true;
@@ -618,7 +662,8 @@
     $('meter-fill').style.width = '0';
     $('caption-list').textContent = '';
     $('caption-empty').hidden = false;
-    $('caption-empty').textContent = '녹음을 시작하면 한국어 자막이 여기에 나타납니다.';
+    $('caption-empty').textContent = idleHint();
+    syncCompactBar();
   }
 
   /* ---------- 완료 화면 ---------- */
@@ -949,7 +994,51 @@
 
   function updateSetupSummary() {
     const title = $('title').value.trim();
-    $('setup-info').textContent = (title || '제목: 오늘 날짜') + ' · ' + $('limit').selectedOptions[0].textContent;
+    $('setup-info').textContent = (title || '제목: 오늘 날짜') + ' · ' + $('limit').selectedOptions[0].textContent +
+      ' · ' + LANGS[prefs.lang] + ' · ' + INPUTS[prefs.input];
+  }
+
+  /* ---------- 설정: 자막 언어와 입력 모드 ---------- */
+
+  function inputHint() {
+    if (prefs.input !== 'line') return '마이크: 기기의 마이크로 주변 말소리를 받습니다.';
+    if (CAN_CAPTURE) return '라인인: 시작하면 소리를 받을 탭이나 화면을 고르는 창이 뜹니다. 유튜브 등 영상이 재생되는 탭을 고르고 "탭 오디오도 공유"를 켜면 그 소리가 자막으로 표시됩니다.';
+    if (CAPTION_ONLY) return '라인인: 유선·USB로 연결한 외부 소리 입력이나 다른 기기 스피커에서 나는 소리를 자막으로 표시합니다. 쉬지 않고 이어지는 말은 적당한 길이로 나눠 표시합니다. 안드로이드에서는 이 폰에서 재생 중인 영상의 소리를 앱이 직접 받을 수 없고, 자막을 시작하면 다른 앱의 재생이 멈출 수 있습니다.';
+    return '라인인: 기기에 연결된 외부 입력의 소리를 음량·소음 보정 없이 그대로 받습니다. 이 브라우저는 재생 중인 탭의 소리를 직접 받는 기능을 지원하지 않습니다.';
+  }
+
+  function syncSettings() {
+    document.querySelectorAll('#lang-buttons .choice').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lang === prefs.lang)));
+    document.querySelectorAll('#input-buttons .choice').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.input === prefs.input)));
+    $('input-hint').textContent = inputHint();
+    if (!session) $('caption-empty').textContent = idleHint();
+    updateSetupSummary();
+    syncCompactBar();
+  }
+
+  function setPref(key, value) {
+    if (session) return; // 진행 중에는 바꾸지 않는다
+    prefs[key] = value;
+    try { localStorage.setItem('kc-' + key, value); } catch (e) { /* 저장 불가 시 이번 실행에만 적용 */ }
+    syncSettings();
+  }
+
+  /* ---------- 축소 모드: 자막 화면만 표시 ---------- */
+
+  // 직접 켠 경우와, 창이 작아져(분할 화면·팝업 창) 자동으로 켜진 경우가 있다.
+  let compactManual = false;
+  const smallWindow = window.matchMedia ? window.matchMedia('(max-height: 400px), (max-width: 250px)') : null;
+  function applyCompact() {
+    document.documentElement.classList.toggle('compact', compactManual || !!(smallWindow && smallWindow.matches));
+    $('c-exit').hidden = !compactManual; // 창이 작아서 켜진 경우는 창을 키우면 풀린다
+  }
+  function syncCompactBar() {
+    const el = $('c-status');
+    const s = session;
+    el.textContent = s ? (s.stopping ? '저장 중…' : '● ' + fmt(s.elapsed()) + ' · ' + LANGS[prefs.lang]) : IDLE_TEXT + ' · ' + LANGS[prefs.lang];
+    el.classList.toggle('recording', !!s && !s.stopping);
+    $('c-toggle').textContent = s ? '■ 중지' : '● 시작';
+    $('c-toggle').disabled = !!s && s.stopping;
   }
 
   /* ---------- 기록 화면 ---------- */
@@ -1060,7 +1149,7 @@
       await storage.saveMeeting(m);
       recovered++;
     }
-    if (recovered) notice('중단된 녹음 ' + recovered + '건을 복구했습니다. [기록]에서 확인하십시오. 복구된 녹음은 불완전할 수 있습니다.', true);
+    if (recovered) notice('중단된 녹음 ' + recovered + '건을 복구했습니다. [설정]의 기록에서 확인하십시오. 복구된 녹음은 불완전할 수 있습니다.', true);
     if (retryLater) setTimeout(recover, 45000);
   }
 
@@ -1076,6 +1165,22 @@
     syncFlipButton();
   });
   syncFlipButton();
+
+  $('btn-compact').addEventListener('click', () => { compactManual = true; applyCompact(); });
+  $('c-exit').addEventListener('click', () => { compactManual = false; applyCompact(); });
+  $('c-toggle').addEventListener('click', () => { if (session) stopRecording(); else onStart(); });
+  if (smallWindow) {
+    if (smallWindow.addEventListener) smallWindow.addEventListener('change', applyCompact);
+    else if (smallWindow.addListener) smallWindow.addListener(applyCompact);
+  }
+  $('lang-buttons').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-lang]');
+    if (b) setPref('lang', b.dataset.lang);
+  });
+  $('input-buttons').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-input]');
+    if (b) setPref('input', b.dataset.input);
+  });
 
   $('btn-start').addEventListener('click', onStart);
   $('btn-stop').addEventListener('click', () => stopRecording());
@@ -1134,7 +1239,9 @@
   }
   $('rec-status').textContent = IDLE_TEXT;
   $('version').textContent = '버전 ' + VERSION;
-  updateSetupSummary();
+  syncSettings();
+  applyCompact();
+  syncCompactBar();
   show('record');
   recover();
 })();

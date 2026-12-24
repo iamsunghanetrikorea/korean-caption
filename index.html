@@ -22,8 +22,9 @@
   <header class="topbar">
     <h1 id="app-title">한국어자막</h1>
     <span class="topbar-actions">
+      <button id="btn-compact" type="button" class="btn small">축소</button>
       <button id="btn-flip" type="button" class="btn small" aria-pressed="false">뒤집기</button>
-      <button id="btn-history" type="button" class="btn small">기록</button>
+      <button id="btn-history" type="button" class="btn small">설정</button>
     </span>
   </header>
 
@@ -68,9 +69,15 @@
       </div>
 
       <div class="captions-wrap">
+        <!-- 축소 모드(자막만 표시)에서 쓰는 최소 조작 줄 -->
+        <div id="compact-bar" class="compact-bar">
+          <span id="c-status" class="c-status"></span>
+          <button id="c-toggle" type="button" class="btn small">● 시작</button>
+          <button id="c-exit" type="button" class="btn small">전체</button>
+        </div>
         <h2>실시간 자막</h2>
         <div id="captions" class="captions" tabindex="0">
-          <p id="caption-empty" class="hint">녹음을 시작하면 한국어 자막이 여기에 나타납니다.</p>
+          <p id="caption-empty" class="hint"></p>
           <p id="interim" class="interim" hidden></p>
           <div id="caption-list"></div>
         </div>
@@ -121,14 +128,29 @@
       </div>
     </section>
 
-    <!-- 기록 화면 -->
+    <!-- 설정 화면(자막 언어, 입력 모드, 기록) -->
     <section id="view-history" class="view" hidden>
       <div class="panel">
+        <h2 id="lang-title">자막 언어</h2>
+        <div id="lang-buttons" class="row" role="group" aria-labelledby="lang-title">
+          <button type="button" class="btn choice" data-lang="ko-KR" aria-pressed="true">한국어</button>
+          <button type="button" class="btn choice" data-lang="zh-CN" aria-pressed="false" lang="zh">中文</button>
+          <button type="button" class="btn choice" data-lang="en-US" aria-pressed="false" lang="en">English</button>
+        </div>
+        <h2 id="input-title">입력 모드</h2>
+        <div id="input-buttons" class="row" role="group" aria-labelledby="input-title">
+          <button type="button" class="btn choice" data-input="mic" aria-pressed="true">마이크</button>
+          <button type="button" class="btn choice" data-input="line" aria-pressed="false">라인인</button>
+        </div>
+        <p id="input-hint" class="hint"></p>
+        <button id="btn-back" type="button" class="btn primary wide">← 돌아가기</button>
+      </div>
+      <div class="panel">
+        <h2>기록</h2>
         <p id="storage-info" class="hint"></p>
         <p id="version" class="hint"></p>
         <p class="hint">기록은 이 브라우저 내부에만 보관됩니다. 브라우저 데이터 삭제나 용량 한도로 사라질 수 있으니 중요한 회의는 파일로 내려받아 두십시오.</p>
         <div class="row">
-          <button id="btn-back" type="button" class="btn">← 돌아가기</button>
           <button id="btn-diag" type="button" class="btn">진단 정보 보내기</button>
         </div>
         <p id="diag-msg" class="hint" hidden></p>

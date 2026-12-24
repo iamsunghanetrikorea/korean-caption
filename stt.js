@@ -1,4 +1,4 @@
-/* stt.js — Web Speech API 기반 한국어(ko-KR) 실시간 자막 */
+/* stt.js — Web Speech API 기반 실시간 자막(한국어·중국어·영어) */
 (function (root) {
   'use strict';
   const KC = (root.KC = root.KC || {});
@@ -12,8 +12,36 @@
 
   // 문장이 끝나는 어미 뒤에서 문장을 나눈다(인식 결과에는 문장부호가 거의 없다).
   const SENTENCE_BREAK = /(습니다|입니다|합니다|됩니다|습니까|입니까|합니까|됩니까|했어요|었어요|았어요|해요|에요|예요|세요|네요|군요|거든요|까요|겠죠|이죠|하죠|[.?!。？！])(\s+)(?=[가-힣A-Za-z0-9])/g;
-  function splitSentences(text) {
-    return String(text || '').replace(SENTENCE_BREAK, '$1\n').split('\n').map((t) => t.trim()).filter(Boolean);
+  // 문장부호만으로 나누는 언어(중국어·영어)
+  const PUNCT_BREAK = /([.?!。？！])\s*(?=\S)/g;
+  const CUT = '\u200b'; // 문장 끝이 아니라 길이 때문에 자른 조각의 표시
+
+  // 문장 끝 표시 없이 길게 이어지는 말을 일정 길이에서 자른다. 앞에서부터 차례로 자르므로
+  // 뒤에 말이 더 붙어도 이미 자른 앞부분은 바뀌지 않는다.
+  function chunkLong(piece, lang) {
+    const zh = lang.indexOf('zh') === 0;
+    const max = zh ? 36 : lang.indexOf('en') === 0 ? 110 : 70;
+    const target = zh ? 28 : lang.indexOf('en') === 0 ? 90 : 50;
+    const out = [];
+    let rest = piece;
+    while (rest.length > max) {
+      const head = rest.slice(0, target);
+      let at = Math.max(head.lastIndexOf(' '), head.lastIndexOf('，'), head.lastIndexOf(','));
+      if (at < target / 2) at = zh ? target - 1 : rest.indexOf(' ', target);
+      if (at < 0) break;
+      out.push(rest.slice(0, at + 1).trim() + CUT);
+      rest = rest.slice(at + 1).trim();
+    }
+    if (rest) out.push(rest);
+    return out;
+  }
+
+  // lang: 인식 언어. forceChunk: 쉬지 않고 이어지는 소리(라인인)라 한국어도 길이로 자른다.
+  function splitSentences(text, lang, forceChunk) {
+    const korean = !lang || lang.indexOf('ko') === 0;
+    const pieces = String(text || '').replace(korean ? SENTENCE_BREAK : PUNCT_BREAK, '$1\n').split('\n').map((t) => t.trim()).filter(Boolean);
+    if (korean && !forceChunk) return pieces;
+    return pieces.reduce((all, piece) => all.concat(chunkLong(piece, lang || 'ko-KR')), []);
   }
 
   // 자동 재시도하면 안 되는 오류
@@ -23,7 +51,7 @@
   const ERROR_TEXT = {
     'not-allowed': '음성 인식 권한이 거부되었습니다.',
     'service-not-allowed': '이 브라우저 또는 기기에서 음성 인식 서비스를 사용할 수 없습니다.',
-    'language-not-supported': '이 브라우저의 음성 인식이 한국어를 지원하지 않습니다.',
+    'language-not-supported': '이 브라우저의 음성 인식이 선택한 언어를 지원하지 않습니다.',
     'network': '네트워크 문제로 음성 인식 서비스에 연결하지 못했습니다.',
     'audio-capture': '음성 인식이 마이크를 사용할 수 없습니다. 녹음과 인식의 마이크 동시 사용을 지원하지 않는 기기일 수 있습니다.',
     'aborted': '음성 인식이 다른 동작에 의해 중단되었습니다.',
@@ -37,8 +65,14 @@
    *   onInterim(text)       임시 자막(빈 문자열이면 지움)
    *   onFinal({text,startMs,endMs,replacesPrevious})
    *   onState(state,detail) 'listening' | 'connecting' | 'stopped' | 'idle'
+   * options:
+   *   lang      인식 언어(기본 ko-KR)
+   *   track     마이크 대신 인식할 오디오 트랙(탭·화면 소리). 지원하는 브라우저에서만 쓴다.
+   *   lineIn    쉬지 않고 이어지는 소리 입력. 긴 문장을 길이로 잘라 저장한다.
    */
-  function create(handlers) {
+  function create(handlers, options) {
+    const opts = options || {};
+    const lang = opts.lang || 'ko-KR';
     let rec = null;
     let wanted = false;
     let fails = 0;
@@ -67,6 +101,8 @@
 
     // 확정문 하나를 앱에 전달한다. replaces: 직전 확정문을 고쳐 쓰는 경우.
     function emitFinal(text, replaces, index) {
+      const cut = text.slice(-1) === CUT; // 길이 때문에 자른 조각: 문장 끝이 아니다
+      if (cut) text = text.slice(0, -1);
       const now = handlers.now();
       const estimatedStart = Math.max(0, now - Math.min(8000, 1000 + text.length * 150));
       handlers.onFinal({
@@ -74,6 +110,7 @@
         startMs: Math.min(now, Math.max(lastEndMs, interimStartMs != null ? interimStartMs : estimatedStart)),
         endMs: now,
         replacesPrevious: replaces,
+        cut,
       });
       lastFinal = { text, at: now, sessionId, index };
       if (index != null) emitted.set(index, text);
@@ -133,13 +170,13 @@
       if (CUMULATIVE_MODE) {
         const full = assemble(e.results);
         if (!full) { handlers.onInterim(pendingInterim); return; }
-        const sentences = splitSentences(full);
+        const sentences = splitSentences(full, lang, !!opts.lineIn);
         // 다음 문장이 시작됐으면 앞 문장은 끝난 것으로 보고 바로 저장한다.
         while (committed < sentences.length - 1) {
           emitFinal(sentences[committed], false, null);
           committed += 1;
         }
-        const rest = sentences.slice(committed).join(' ');
+        const rest = sentences.slice(committed).join(' ').split(CUT).join('');
         if (rest && interimStartMs == null) interimStartMs = handlers.now();
         pendingInterim = rest;
         pendingIndex = null;
@@ -240,7 +277,7 @@
       lastError = null;
       try {
         rec = new Recognition();
-        rec.lang = 'ko-KR';
+        rec.lang = lang;
         rec.continuous = true;
         rec.interimResults = true;
         rec.maxAlternatives = 1;
@@ -250,7 +287,8 @@
         rec.onresult = onResult;
         rec.onerror = (e) => { lastEventAt = Date.now(); lastError = (e && e.error) || 'unknown'; note('error', { code: lastError }); };
         rec.onend = onEnd;
-        rec.start();
+        if (opts.track && opts.track.readyState === 'live') rec.start(opts.track);
+        else rec.start();
       } catch (e) {
         rec = null;
         fails++;
@@ -308,6 +346,10 @@
 
   KC.stt = {
     supported: !!Recognition,
+    // 오디오 트랙을 직접 인식할 수 있는 브라우저인지. 확인할 방법이 따로 없어,
+    // 같은 시기에 추가된 기능(기기 내 인식 설정)이 있는지로 판단한다. 아니면 마이크 인식만 쓴다.
+    trackInput: !!Recognition && (typeof Recognition.available === 'function' || 'processLocally' in Recognition.prototype),
+    splitSentences,
     create,
     errorText(code) { return ERROR_TEXT[code] || '음성 인식 오류가 발생했습니다.'; },
   };
