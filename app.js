@@ -12,7 +12,7 @@
   // 안드로이드 Chrome은 녹음(getUserMedia)이 켜져 있으면 음성 인식이 마이크 소리를 받지 못한다.
   // 이런 기기에서는 마이크를 녹음에 쓰지 않고 자막만 기록한다(음성 파일 없음).
   const CAPTION_ONLY = stt.supported && /Android/i.test(navigator.userAgent);
-  const VERSION = '2026-12-24.8';
+  const VERSION = '2026-12-24.9';
   const IDLE_TEXT = CAPTION_ONLY ? '자막 대기' : '녹음 대기';
 
   function durationOf(m) { return m.totalMs || (m.audio && m.audio.durationMs) || 0; }
@@ -74,6 +74,13 @@
   // 화면 표시용: 문장이 끝나는 곳마다 줄을 바꾼다(저장 내용과 자막 파일은 그대로).
   function byLine(text) {
     return String(text || '').replace(/([.?!。？！])\s+/g, '$1\n');
+  }
+
+  // 문장 끝에 종료점을 붙인다. 이미 문장부호로 끝나면 그대로 둔다.
+  function endSentence(text) {
+    const t = String(text || '').trim();
+    if (!t || /[.?!。？！…]$/.test(t)) return t;
+    return t + (/((?<!그러)니까|까요|나요|인가요|는가요|을까|할까|될까)$/.test(t) ? '?' : '.');
   }
 
   function segmentText(seg) {
@@ -492,14 +499,14 @@
     // 같은 발화의 누적 재전송이면 새 문장을 추가하지 않고 직전 문장을 갱신한다.
     if (result.replacesPrevious && s.lastFinal) {
       const { seg, el } = s.lastFinal;
-      seg.rawText = result.text;
+      seg.rawText = endSentence(result.text);
       seg.endMs = result.endMs;
-      el.querySelector('.seg-text').textContent = byLine(result.text);
+      el.querySelector('.seg-text').textContent = byLine(seg.rawText);
       saveSegment(s, seg);
       if (s.autoScroll) scrollToLatest(s);
       return;
     }
-    s.lastFinal = addSegment(s, { startMs: result.startMs, endMs: result.endMs, rawText: result.text });
+    s.lastFinal = addSegment(s, { startMs: result.startMs, endMs: result.endMs, rawText: endSentence(result.text) });
     s.meeting.segmentCount += 1;
   }
 
@@ -686,17 +693,23 @@
 
   function updateDoneButtons() {
     $('btn-save-captions').disabled = finalSegments().length === 0;
-    $('btn-share-captions').disabled = finalSegments().length === 0;
+    // 보내기 버튼은 열려 있는 탭의 내용을 보낸다.
+    const minutesTab = activeTab === 'minutes';
+    $('btn-share').textContent = minutesTab ? '회의록 보내기' : '자막 보내기';
+    $('btn-share').disabled = minutesTab ? !current.meeting.minutes.content.trim() : finalSegments().length === 0;
     $('btn-save-minutes').disabled = !current.meeting.minutes.content.trim();
   }
 
+  let activeTab = 'captions';
   function selectTab(name) {
+    activeTab = name;
     ['captions', 'minutes'].forEach((n) => {
       const active = n === name;
       $('tab-' + n).classList.toggle('active', active);
       $('tab-' + n).setAttribute('aria-selected', String(active));
       $('pane-' + n).hidden = !active;
     });
+    if (current) updateDoneButtons();
   }
 
   function editSegment(seg, div, textEl) {
@@ -798,31 +811,36 @@
   }
 
   // 자막을 기기의 공유 기능(메신저, 메일 등)으로 내보낸다. 사용자가 버튼을 누를 때만 실행된다.
-  async function onShareCaptions() {
+  // 열려 있는 탭의 내용(자막 또는 회의록)을 기기의 공유 기능으로 외부 앱에 보낸다.
+  async function onShare() {
     const m = current.meeting;
-    const text = captionsAsText();
+    const isMinutes = activeTab === 'minutes';
+    const label = isMinutes ? '회의록' : '자막';
+    const text = isMinutes ? m.minutes.content : captionsAsText();
+    const filename = isMinutes ? m.files.minutes : m.files.captions;
     const msg = $('download-msg');
     const say = (t) => { msg.textContent = t; msg.hidden = false; };
     try {
       if (navigator.share) {
-        const file = new File([text], m.files.captions, { type: 'text/plain' });
+        // 회의록(.md)은 공유를 지원하지 않는 기기가 많아 텍스트 파일 형식으로 보낸다.
+        const file = new File([text], filename.replace(/\.md$/, '.txt'), { type: 'text/plain' });
         if (navigator.canShare && navigator.canShare({ files: [file] })) {
-          await navigator.share({ title: m.title + ' 자막', files: [file] });
+          await navigator.share({ title: m.title + ' ' + label, files: [file] });
         } else {
-          await navigator.share({ title: m.title + ' 자막', text });
+          await navigator.share({ title: m.title + ' ' + label, text });
         }
-        say('보내기 요청됨: 선택한 앱에서 전송을 완료하십시오.');
+        say(label + ' 보내기 요청됨: 선택한 앱에서 전송을 완료하십시오.');
         return;
       }
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
-        say('이 브라우저는 보내기 기능을 지원하지 않아 자막을 클립보드에 복사했습니다. 원하는 앱에 붙여 넣으십시오.');
+        say('이 브라우저는 보내기 기능을 지원하지 않아 ' + label + ' 내용을 클립보드에 복사했습니다. 원하는 앱에 붙여 넣으십시오.');
         return;
       }
-      say('이 브라우저는 보내기 기능을 지원하지 않습니다. [자막 저장]으로 파일을 내려받아 전달하십시오.');
+      say('이 브라우저는 보내기 기능을 지원하지 않습니다. [' + label + ' 저장]으로 파일을 내려받아 전달하십시오.');
     } catch (err) {
       if (err && err.name === 'AbortError') return; // 사용자가 취소
-      say('자막을 보내지 못했습니다. [자막 저장]으로 파일을 내려받아 전달하십시오.');
+      say(label + ' 내용을 보내지 못했습니다. [' + label + ' 저장]으로 파일을 내려받아 전달하십시오.');
     }
   }
 
@@ -1034,7 +1052,7 @@
   $('btn-save-audio').addEventListener('click', onSaveAudio);
   $('btn-save-captions').addEventListener('click', onSaveCaptions);
   $('btn-save-minutes').addEventListener('click', onSaveMinutes);
-  $('btn-share-captions').addEventListener('click', onShareCaptions);
+  $('btn-share').addEventListener('click', onShare);
   $('btn-generate').addEventListener('click', onGenerate);
   $('btn-cancel').addEventListener('click', onCancel);
   $('limit').addEventListener('change', updateSetupSummary);
@@ -1055,6 +1073,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !session) return;
     tick(session);            // 복귀 시 실제 녹음 상태와 대조
+    if (session.stt) session.stt.kick(); // 꺼진 자막 인식을 바로 되살린다
     requestWakeLock(session); // 화면 켜짐 유지는 숨김 시 해제되므로 다시 요청
   });
   window.addEventListener('beforeunload', (e) => {

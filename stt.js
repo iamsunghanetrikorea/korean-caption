@@ -7,7 +7,8 @@
 
   // 자동 재시도하면 안 되는 오류
   const FATAL = ['not-allowed', 'service-not-allowed', 'language-not-supported'];
-  const MAX_FAILS = 5;
+  const MAX_FAILS = 8;
+  const STALL_MS = 60000; // 이 시간 동안 인식기가 아무 반응이 없으면 멈춘 것으로 보고 다시 시작
 
   const ERROR_TEXT = {
     'not-allowed': '음성 인식 권한이 거부되었습니다.',
@@ -40,6 +41,9 @@
     let interimStartMs = null; // 현재 발화의 추정 시작 시간
     let lastFinal = null;      // { text, at, sessionId }
     let stopResolve = null;
+    let lastEventAt = 0;       // 인식기의 마지막 반응 시각
+    let selfAbort = false;     // 멈춤 감지로 직접 중단한 경우(실패로 세지 않음)
+    let stallTimer = null;
     let pendingInterim = '';   // 아직 확정되지 않은 임시 자막
     let lastEndMs = 0;         // 직전 확정문의 종료 시간(추정 시작 시간이 겹치지 않게 한다)
 
@@ -48,6 +52,7 @@
     }
 
     function onResult(e) {
+      lastEventAt = Date.now();
       gotResult = true;
       fails = 0;
       let interim = '';
@@ -89,7 +94,8 @@
         return;
       }
       setState('connecting', { error });
-      const delay = fails ? Math.min(500 * Math.pow(2, fails), 8000) : 250;
+      // 정상 종료(무음, 발화 끝)는 말을 놓치지 않도록 기다리지 않고 바로 다시 시작한다.
+      const delay = fails ? Math.min(300 * Math.pow(2, fails - 1), 3000) : 0;
       retryTimer = setTimeout(begin, delay);
     }
 
@@ -124,7 +130,9 @@
       }
       // 무음으로 인한 정상 종료(no-speech 포함)는 실패로 세지 않고 다시 시작한다.
       const quickEnd = !gotResult && Date.now() - sessionStartedAt < 2000;
-      if (error === 'network' || error === 'audio-capture' || error === 'aborted' || quickEnd) fails++;
+      const aborted = error === 'aborted' && !selfAbort;
+      selfAbort = false;
+      if (error === 'network' || error === 'audio-capture' || aborted || quickEnd) fails++;
       scheduleRetry(error);
     }
 
@@ -133,6 +141,7 @@
       if (!wanted || !Recognition) return;
       sessionId++;
       sessionStartedAt = Date.now();
+      lastEventAt = Date.now();
       gotResult = false;
       finalIndex = -1;
       lastError = null;
@@ -142,7 +151,9 @@
         rec.continuous = true;
         rec.interimResults = true;
         rec.maxAlternatives = 1;
-        rec.onstart = () => setState('listening');
+        rec.onstart = () => { lastEventAt = Date.now(); setState('listening'); };
+        rec.onspeechstart = () => { lastEventAt = Date.now(); };
+        rec.onsoundstart = () => { lastEventAt = Date.now(); };
         rec.onresult = onResult;
         rec.onerror = (e) => { lastError = e.error || 'unknown'; };
         rec.onend = onEnd;
@@ -162,10 +173,26 @@
         lastFinal = null;
         setState('connecting');
         begin();
+        clearInterval(stallTimer);
+        stallTimer = setInterval(() => {
+          if (!wanted) return;
+          if (rec && Date.now() - lastEventAt > STALL_MS) {
+            selfAbort = true;
+            lastEventAt = Date.now();
+            try { rec.abort(); } catch (e) { /* onend에서 다시 시작 */ }
+          } else if (!rec && !retryTimer) {
+            begin(); // 화면 복귀 등으로 인식기가 사라진 채 남은 경우
+          }
+        }, 5000);
+      },
+      // 화면으로 돌아왔을 때 등: 인식기가 꺼져 있으면 즉시 다시 시작한다.
+      kick() {
+        if (wanted && !rec && !retryTimer) begin();
       },
       // 인식을 끝내고 마지막 결과가 전달될 때까지(최대 2초) 기다린다.
       stop() {
         wanted = false;
+        clearInterval(stallTimer);
         clearTimeout(retryTimer);
         retryTimer = null;
         if (!rec) {
