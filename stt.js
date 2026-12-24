@@ -37,7 +37,9 @@
     let sessionId = 0;
     let sessionStartedAt = 0;
     let gotResult = false;
-    let finalIndex = -1;      // 이 인식 세션에서 이미 처리한 최종 결과 인덱스
+    let emitted = new Map();   // 이 인식 세션에서 인덱스별로 이미 전달한 확정문
+    let pendingIndex = null;   // 임시 자막의 결과 인덱스
+    let provisionalIndex = null; // 임시 자막을 확정문으로 먼저 저장해 둔 인덱스
     let interimStartMs = null; // 현재 발화의 추정 시작 시간
     let lastFinal = null;      // { text, at, sessionId }
     let stopResolve = null;
@@ -51,39 +53,83 @@
       handlers.onState(state, detail || {});
     }
 
+    // 확정문 하나를 앱에 전달한다. replaces: 직전 확정문을 고쳐 쓰는 경우.
+    function emitFinal(text, replaces, index) {
+      const now = handlers.now();
+      const estimatedStart = Math.max(0, now - Math.min(8000, 1000 + text.length * 150));
+      handlers.onFinal({
+        text,
+        startMs: Math.min(now, Math.max(lastEndMs, interimStartMs != null ? interimStartMs : estimatedStart)),
+        endMs: now,
+        replacesPrevious: replaces,
+      });
+      lastFinal = { text, at: now, sessionId, index };
+      if (index != null) emitted.set(index, text);
+      lastEndMs = now;
+      interimStartMs = null;
+      pendingInterim = '';
+    }
+
+    // 두 문장이 같은 발화를 고쳐 쓴 것인지(앞부분이 절반 이상 같은지)
+    function sameUtterance(a, b) {
+      const n = Math.min(a.length, b.length);
+      let k = 0;
+      while (k < n && a[k] === b[k]) k++;
+      return n > 0 && k >= Math.ceil(n / 2);
+    }
+
+    // 사라지는 임시 자막을 버리지 않고 확정문으로 저장한다.
+    function flushPending() {
+      const text = pendingInterim;
+      pendingInterim = '';
+      if (!text || (lastFinal && lastFinal.text === text)) return;
+      emitFinal(text, false, pendingIndex);
+      provisionalIndex = pendingIndex;
+    }
+
     function onResult(e) {
       lastEventAt = Date.now();
       gotResult = true;
       fails = 0;
       let interim = '';
+      let interimIndex = null;
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const result = e.results[i];
+        if (!result || !result[0]) continue;
         const text = String(result[0].transcript || '').replace(/\s+/g, ' ').trim();
         if (!result.isFinal) {
-          interim += (interim && text ? ' ' : '') + text;
+          if (text) {
+            interim += (interim ? ' ' : '') + text;
+            if (interimIndex == null) interimIndex = i;
+          }
           continue;
         }
-        if (i <= finalIndex) continue; // 이벤트 재수신으로 인한 중복 방지
-        finalIndex = i;
         if (!text) continue;
-        const now = handlers.now();
-        if (lastFinal && lastFinal.text === text && (lastFinal.sessionId === sessionId || now - lastFinal.at < 3000)) continue;
-        // 일부 모바일 브라우저는 같은 발화를 누적된 최종 결과로 다시 보낸다 → 앞 문장을 갱신한다.
-        const extendsPrevious = !!lastFinal && lastFinal.sessionId === sessionId &&
-          text.length > lastFinal.text.length && text.indexOf(lastFinal.text) === 0;
-        const estimatedStart = Math.max(0, now - Math.min(8000, 1000 + text.length * 150));
-        handlers.onFinal({
-          text,
-          startMs: Math.min(now, Math.max(lastEndMs, interimStartMs != null ? interimStartMs : estimatedStart)),
-          endMs: now,
-          replacesPrevious: extendsPrevious,
-        });
-        lastFinal = { text, at: now, sessionId };
-        lastEndMs = now;
-        interimStartMs = null;
+        // 같은 내용의 재수신만 걸러 낸다. 일부 모바일 브라우저는 새 발화에도 같은 인덱스를 다시 쓰므로
+        // 인덱스만으로 중복을 판단하면 새 문장이 버려진다.
+        const prev = emitted.get(i);
+        if (prev === text) continue;
+        if (lastFinal && lastFinal.text === text && (lastFinal.sessionId === sessionId || handlers.now() - lastFinal.at < 3000)) {
+          emitted.set(i, text);
+          continue;
+        }
+        const last = lastFinal && lastFinal.sessionId === sessionId ? lastFinal : null;
+        // 직전 확정문을 고쳐 쓰는 경우: 같은 발화의 누적·수정 결과이거나, 임시로 저장해 둔 문장의 정식 결과
+        const replaces = !!last && (
+          (text.length > last.text.length && text.indexOf(last.text) === 0) ||
+          (last.index === i && (provisionalIndex === i || sameUtterance(last.text, text)))
+        );
+        emitFinal(text, replaces, i);
+        provisionalIndex = null;
       }
-      if (interim && interimStartMs == null) interimStartMs = handlers.now();
-      pendingInterim = interim;
+      if (interim) {
+        if (interimStartMs == null) interimStartMs = handlers.now();
+        pendingInterim = interim;
+        pendingIndex = interimIndex;
+      } else if (pendingInterim) {
+        // 확정 결과 없이 임시 자막만 사라졌다 → 취소되지 않게 저장
+        flushPending();
+      }
       handlers.onInterim(interim);
     }
 
@@ -102,17 +148,7 @@
     function onEnd() {
       rec = null;
       // 확정되지 못하고 인식이 끝난 임시 자막은 버리지 않고 확정문으로 저장한다.
-      if (pendingInterim && !(lastFinal && lastFinal.text === pendingInterim)) {
-        const now = handlers.now();
-        handlers.onFinal({
-          text: pendingInterim,
-          startMs: Math.min(now, Math.max(lastEndMs, interimStartMs != null ? interimStartMs : now - 3000)),
-          endMs: now,
-          replacesPrevious: false,
-        });
-        lastFinal = { text: pendingInterim, at: now, sessionId };
-        lastEndMs = now;
-      }
+      flushPending();
       pendingInterim = '';
       interimStartMs = null;
       handlers.onInterim('');
@@ -129,10 +165,12 @@
         return;
       }
       // 무음으로 인한 정상 종료(no-speech 포함)는 실패로 세지 않고 다시 시작한다.
-      const quickEnd = !gotResult && Date.now() - sessionStartedAt < 2000;
-      const aborted = error === 'aborted' && !selfAbort;
+      // 오류로 끝났더라도 결과를 냈거나 5초 넘게 동작한 세션은 정상으로 보고 실패 횟수를 지운다.
+      const lived = Date.now() - sessionStartedAt;
+      const quickEnd = !gotResult && lived < 2000;
       selfAbort = false;
-      if (error === 'network' || error === 'audio-capture' || aborted || quickEnd) fails++;
+      if (gotResult || lived > 5000) fails = 0;
+      else if (error === 'network' || error === 'audio-capture' || error === 'aborted' || quickEnd) fails++;
       scheduleRetry(error);
     }
 
@@ -143,7 +181,9 @@
       sessionStartedAt = Date.now();
       lastEventAt = Date.now();
       gotResult = false;
-      finalIndex = -1;
+      emitted = new Map();
+      pendingIndex = null;
+      provisionalIndex = null;
       lastError = null;
       try {
         rec = new Recognition();
@@ -155,7 +195,7 @@
         rec.onspeechstart = () => { lastEventAt = Date.now(); };
         rec.onsoundstart = () => { lastEventAt = Date.now(); };
         rec.onresult = onResult;
-        rec.onerror = (e) => { lastError = e.error || 'unknown'; };
+        rec.onerror = (e) => { lastEventAt = Date.now(); lastError = (e && e.error) || 'unknown'; };
         rec.onend = onEnd;
         rec.start();
       } catch (e) {

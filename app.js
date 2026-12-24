@@ -12,7 +12,7 @@
   // 안드로이드 Chrome은 녹음(getUserMedia)이 켜져 있으면 음성 인식이 마이크 소리를 받지 못한다.
   // 이런 기기에서는 마이크를 녹음에 쓰지 않고 자막만 기록한다(음성 파일 없음).
   const CAPTION_ONLY = stt.supported && /Android/i.test(navigator.userAgent);
-  const VERSION = '2026-12-24.9';
+  const VERSION = '2026-12-24.10';
   const IDLE_TEXT = CAPTION_ONLY ? '자막 대기' : '녹음 대기';
 
   function durationOf(m) { return m.totalMs || (m.audio && m.audio.durationMs) || 0; }
