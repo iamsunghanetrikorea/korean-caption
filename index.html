@@ -8,11 +8,23 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
+  <script>
+    // 화면 뒤집기(180도): 폰에서는 뒤집힌 상태가 기본. 깜빡임이 없도록 그리기 전에 적용한다.
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem('kc-flip'); } catch (e) {}
+      var flip = saved === null ? /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) : saved === '1';
+      if (flip) document.documentElement.classList.add('flipped');
+    })();
+  </script>
 </head>
 <body>
   <header class="topbar">
     <h1 id="app-title">한국어자막</h1>
-    <button id="btn-history" type="button" class="btn small">기록</button>
+    <span class="topbar-actions">
+      <button id="btn-flip" type="button" class="btn small" aria-pressed="false">뒤집기</button>
+      <button id="btn-history" type="button" class="btn small">기록</button>
+    </span>
   </header>
 
   <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>

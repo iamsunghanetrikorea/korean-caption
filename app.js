@@ -12,7 +12,7 @@
   // 안드로이드 Chrome은 녹음(getUserMedia)이 켜져 있으면 음성 인식이 마이크 소리를 받지 못한다.
   // 이런 기기에서는 마이크를 녹음에 쓰지 않고 자막만 기록한다(음성 파일 없음).
   const CAPTION_ONLY = stt.supported && /Android/i.test(navigator.userAgent);
-  const VERSION = '2026-12-24.11';
+  const VERSION = '2026-12-24.12';
   const IDLE_TEXT = CAPTION_ONLY ? '자막 대기' : '녹음 대기';
 
   function durationOf(m) { return m.totalMs || (m.audio && m.audio.durationMs) || 0; }
@@ -30,6 +30,7 @@
     $('app-title').textContent = view === 'done' && current ? current.meeting.title
       : view === 'history' ? '기록' : '한국어자막';
     window.scrollTo(0, 0);
+    document.querySelector('main').scrollTop = 0;
   }
 
   let noticeTimer = null;
@@ -1033,6 +1034,17 @@
   }
 
   /* ---------- 초기화 ---------- */
+
+  // 화면 뒤집기(180도) 켜고 끄기. 선택은 이 브라우저에 기억한다.
+  function syncFlipButton() {
+    $('btn-flip').setAttribute('aria-pressed', String(document.documentElement.classList.contains('flipped')));
+  }
+  $('btn-flip').addEventListener('click', () => {
+    const on = document.documentElement.classList.toggle('flipped');
+    try { localStorage.setItem('kc-flip', on ? '1' : '0'); } catch (e) { /* 저장 불가 시 이번 실행에만 적용 */ }
+    syncFlipButton();
+  });
+  syncFlipButton();
 
   $('btn-start').addEventListener('click', onStart);
   $('btn-stop').addEventListener('click', () => stopRecording());
