@@ -5,9 +5,13 @@
 
   const Recognition = root.SpeechRecognition || root.webkitSpeechRecognition || null;
 
+  // 안드로이드 Chrome은 연속 인식(continuous)에서 같은 발화를 조각조각 '최종 결과'로 되풀이해 보내
+  // 자막이 중복되거나 빠진다. 이 환경에서는 한 번에 한 발화만 인식하고(발화 단위 방식),
+  // 발화가 끝나면 그 문장을 저장한 뒤 곧바로 다음 인식을 시작한다.
+  const UTTERANCE_MODE = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+
   // 자동 재시도하면 안 되는 오류
   const FATAL = ['not-allowed', 'service-not-allowed', 'language-not-supported'];
-  const MAX_FAILS = 8;
   const STALL_MS = 60000; // 이 시간 동안 인식기가 아무 반응이 없으면 멈춘 것으로 보고 다시 시작
 
   const ERROR_TEXT = {
@@ -82,15 +86,38 @@
     function flushPending() {
       const text = pendingInterim;
       pendingInterim = '';
-      if (!text || (lastFinal && lastFinal.text === text)) return;
+      if (!text || (lastFinal && lastFinal.sessionId === sessionId && lastFinal.text === text)) return;
       emitFinal(text, false, pendingIndex);
       provisionalIndex = pendingIndex;
+    }
+
+    // 발화 단위 방식: 결과 목록에서 지금까지의 발화 전체를 뽑는다(앞 조각이 뒤 조각에 포함되면 버린다).
+    function utteranceText(results) {
+      const parts = [];
+      for (let i = 0; i < results.length; i++) {
+        if (!results[i] || !results[i][0]) continue;
+        const t = String(results[i][0].transcript || '').replace(/\s+/g, ' ').trim();
+        if (t) parts.push(t);
+      }
+      const kept = parts.filter((t, i) => !parts.some((u, j) => j > i && u.indexOf(t) === 0));
+      return kept.join(' ');
     }
 
     function onResult(e) {
       lastEventAt = Date.now();
       gotResult = true;
       fails = 0;
+      if (UTTERANCE_MODE) {
+        // 확정 여부 표시를 믿지 않고, 발화가 끝날 때(onend) 한 문장으로 저장한다.
+        const current = utteranceText(e.results);
+        if (current) {
+          if (interimStartMs == null) interimStartMs = handlers.now();
+          pendingInterim = current;
+          pendingIndex = null;
+        }
+        handlers.onInterim(pendingInterim);
+        return;
+      }
       let interim = '';
       let interimIndex = null;
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -134,14 +161,10 @@
     }
 
     function scheduleRetry(error) {
-      if (fails >= MAX_FAILS) {
-        wanted = false;
-        setState('stopped', { error: error || 'repeated-end', message: ERROR_TEXT[error] || ERROR_TEXT['repeated-end'] });
-        return;
-      }
+      // 권한 거부 같은 복구 불가 오류가 아니면 포기하지 않고 계속 다시 연결한다.
       setState('connecting', { error });
       // 정상 종료(무음, 발화 끝)는 말을 놓치지 않도록 기다리지 않고 바로 다시 시작한다.
-      const delay = fails ? Math.min(300 * Math.pow(2, fails - 1), 3000) : 0;
+      const delay = fails ? Math.min(300 * Math.pow(2, Math.min(fails, 6) - 1), 5000) : 0;
       retryTimer = setTimeout(begin, delay);
     }
 
@@ -188,7 +211,7 @@
       try {
         rec = new Recognition();
         rec.lang = 'ko-KR';
-        rec.continuous = true;
+        rec.continuous = !UTTERANCE_MODE;
         rec.interimResults = true;
         rec.maxAlternatives = 1;
         rec.onstart = () => { lastEventAt = Date.now(); setState('listening'); };

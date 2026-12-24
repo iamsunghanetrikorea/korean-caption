@@ -12,7 +12,7 @@
   // 안드로이드 Chrome은 녹음(getUserMedia)이 켜져 있으면 음성 인식이 마이크 소리를 받지 못한다.
   // 이런 기기에서는 마이크를 녹음에 쓰지 않고 자막만 기록한다(음성 파일 없음).
   const CAPTION_ONLY = stt.supported && /Android/i.test(navigator.userAgent);
-  const VERSION = '2026-12-24.12';
+  const VERSION = '2026-12-24.13';
   const IDLE_TEXT = CAPTION_ONLY ? '자막 대기' : '녹음 대기';
 
   function durationOf(m) { return m.totalMs || (m.audio && m.audio.durationMs) || 0; }
@@ -77,11 +77,16 @@
     return String(text || '').replace(/([.?!。？！])\s+/g, '$1\n');
   }
 
-  // 문장 끝에 종료점을 붙인다. 이미 문장부호로 끝나면 그대로 둔다.
+  // 한 문장씩 표시: 문장이 끝나는 말(…습니다, …어요 등) 뒤에 종료점을 넣고, 맨 끝에도 붙인다.
+  // 음성 인식 결과에는 문장부호가 거의 없어 어미로 문장 경계를 추정한다.
+  const QUESTION_END = /(습니까|입니까|합니까|됩니까|[가-힣]까요|[가-힣]나요|인가요|는가요|을까|할까|될까)$/;
+  const SENTENCE_BREAK = /(습니다|입니다|합니다|됩니다|습니까|입니까|합니까|됩니까|했어요|었어요|았어요|해요|에요|예요|세요|네요|군요|거든요|까요|겠죠|이죠|하죠)(\s+)(?=[가-힣A-Za-z0-9])/g;
   function endSentence(text) {
-    const t = String(text || '').trim();
-    if (!t || /[.?!。？！…]$/.test(t)) return t;
-    return t + (/((?<!그러)니까|까요|나요|인가요|는가요|을까|할까|될까)$/.test(t) ? '?' : '.');
+    let t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t) return t;
+    t = t.replace(SENTENCE_BREAK, (m, ending) => ending + (QUESTION_END.test(ending) ? '? ' : '. '));
+    if (/[.?!。？！…]$/.test(t)) return t;
+    return t + (QUESTION_END.test(t) ? '?' : '.');
   }
 
   function segmentText(seg) {
