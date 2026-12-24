@@ -136,6 +136,7 @@ input:focus, select:focus, textarea:focus, .btn:focus-visible, .captions:focus-v
 .captions-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 45vh; padding: 0.8rem 1rem 0; }
 .captions { flex: 1; overflow-y: auto; margin-top: 0.4rem; padding-bottom: 1rem; min-height: 0; -webkit-overflow-scrolling: touch; }
 .seg { margin: 0 0 0.45rem; }
+.minute-group { margin-bottom: 0.9rem; }
 .seg:has(.seg-time) { margin-top: 0.9rem; }
 .seg-time { display: block; font-size: 0.95rem; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; border-top: 1px solid var(--line); padding-top: 0.3rem; margin-bottom: 0.15rem; }
 .seg-text { display: block; white-space: pre-wrap; }

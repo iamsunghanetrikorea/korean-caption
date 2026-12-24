@@ -63,6 +63,11 @@
     el.className = 'chip' + (kind ? ' ' + kind : '');
   }
 
+  // 화면 표시용: 문장이 끝나는 곳마다 줄을 바꾼다(저장 내용과 자막 파일은 그대로).
+  function byLine(text) {
+    return String(text || '').replace(/([.?!。？！])\s+/g, '$1\n');
+  }
+
   function segmentText(seg) {
     return seg.editedText != null ? seg.editedText : seg.rawText;
   }
@@ -84,7 +89,7 @@
     }
     const text = document.createElement('span');
     text.className = 'seg-text';
-    text.textContent = segmentText(seg) || '(삭제된 문장)';
+    text.textContent = byLine(segmentText(seg)) || '(삭제된 문장)';
     div.appendChild(text);
     if (editable) {
       text.tabIndex = 0;
@@ -226,6 +231,7 @@
       gapStart: 0,           // 자막이 인식되지 않는 구간의 시작(ms). 인식 중이면 null
       lastFinal: null,       // { seg, el }
       lastMinute: -1,        // 자막 시간 표시는 1분 단위
+      minuteGroup: null,
       autoScroll: true,
       stopping: false,
       saveFailed: false,
@@ -262,10 +268,7 @@
     $('caption-empty').hidden = false;
     $('caption-empty').textContent = stt.supported ? '말소리가 인식되면 자막이 여기에 나타납니다.' : '이 브라우저는 실시간 자막을 지원하지 않아 녹음만 진행 중입니다.';
     setChip($('save-status'), '자동 저장 대기', '');
-    setChip($('vad-status'), '음성 탐지 준비', '');
-    $('vad-status').hidden = false;
     $('meter-note').hidden = true;
-    $('agc-note').hidden = true;
 
     if (stt.supported) {
       s.stt = stt.create({
@@ -301,11 +304,6 @@
     $('rec-status').textContent = '● 녹음 중';
     $('rec-status').classList.add('recording');
 
-    const agc = audio.autoGainState(stream);
-    $('agc-note').textContent = agc === true ? '음성 레벨 자동 조정: 켜짐'
-      : agc === false ? '음성 레벨 자동 조정: 이 기기에서 적용되지 않음' : '음성 레벨 자동 조정: 요청함(적용 여부 확인 불가)';
-    $('agc-note').hidden = false;
-
     s.meter = audio.createMeter(stream, (info) => {
       if (session !== s || s.captionOnly) return;
       if (info == null) { $('meter-note').hidden = false; return; }
@@ -313,7 +311,6 @@
       $('meter-note').hidden = true;
       $('meter-fill').style.width = Math.round(info.level * 100) + '%';
       s.inputPeak = Math.max(s.inputPeak, info.raw);
-      setChip($('vad-status'), info.speech ? '음성 감지' : '무음', info.speech ? 'ok' : '');
       if (info.voiced && s.sttState === 'listening') s.speechSinceResult += 120;
     });
     requestWakeLock(s);
@@ -337,55 +334,18 @@
     if (session === s && !s.stopping) s.stt.start();
   }
 
-  // 말소리는 들어오는데 자막이 없거나, 자막은 나오는데 녹음에 소리가 없는 경우를 찾아낸다.
+  // 말소리는 들어오는데 자막이 없으면 묻지 않고 인식을 다시 시작한다(최대 3회).
+  // 자막은 나오는데 녹음에 소리가 없으면 안내만 한다.
   function watchdog(s) {
-    if (!s.stt || !s.recorder || s.captionOnly || !s.meterOk) return;
+    if (!s.stt || !s.recorder || !s.meterOk) return;
     if (!s.silentWarned && s.gotSttResult && Date.now() - s.recStartedAt > 10000 && s.inputPeak < 0.002) {
       s.silentWarned = true;
       s.meeting.audio.silentSuspected = true;
       notice('자막은 인식되지만 녹음에는 소리가 들어오지 않고 있습니다. 이 기기는 자막과 녹음이 마이크를 동시에 쓰지 못하는 것으로 보입니다. 자막은 계속 저장됩니다.', true);
     }
-    if (s.sttPrompt || s.conflictHandled || s.speechSinceResult < 8000) return;
+    if (s.sttPrompt || s.speechSinceResult < 8000 || s.deafStrikes >= 3) return;
     s.speechSinceResult = 0;
     s.deafStrikes += 1;
-    if (s.deafStrikes === 1) restartStt(s);
-    else promptConflict(s);
-  }
-
-  async function promptConflict(s) {
-    s.sttPrompt = true;
-    const choice = await ask('자막이 음성을 받지 못하고 있습니다', [
-      '말소리는 감지되지만 자막 인식 결과가 없습니다. 이 기기는 녹음과 자막 인식이 마이크를 동시에 쓰지 못하는 것으로 보입니다.',
-      '자막 우선을 선택하면 녹음을 멈추고 자막만 기록합니다. 지금까지 녹음된 음성은 보존됩니다.',
-    ], [
-      { label: '자막 우선 (녹음 중단)', value: 'caption', primary: true },
-      { label: '녹음만 계속 (자막 끄기)', value: 'record' },
-      { label: '둘 다 계속 시도', value: 'both' },
-    ]);
-    s.sttPrompt = false;
-    if (session !== s || s.stopping) return;
-    s.conflictHandled = true;
-    if (choice === 'caption') switchToCaptionOnly(s);
-    else if (choice === 'record') s.stt.stop();
-  }
-
-  // 녹음을 멈추고 마이크를 자막 인식에 넘긴다.
-  async function switchToCaptionOnly(s) {
-    s.captionOnly = true;
-    const at = s.elapsed();
-    await s.recorder.stop();
-    await s.writeChain;
-    audio.stopStream(s.stream);
-    if (s.meter) s.meter.close();
-    if (session !== s || s.stopping) return;
-    s.meeting.audio.stoppedAtMs = at;
-    s.meeting.audio.durationMs = at;
-    s.writeChain = s.writeChain.then(() => storage.saveMeeting(s.meeting)).catch(() => {});
-    $('rec-status').textContent = '자막만 기록 중 · 녹음 중단됨';
-    $('rec-status').classList.remove('recording');
-    $('vad-status').hidden = true;
-    $('agc-note').hidden = true;
-    $('meter-fill').style.width = '0';
     restartStt(s);
   }
 
@@ -450,8 +410,7 @@
   }
 
   function scrollToLatest(s) {
-    const box = $('captions');
-    box.scrollTop = box.scrollHeight;
+    $('captions').scrollTop = 0;
     if (s) s.autoScroll = true;
     $('btn-latest').hidden = true;
   }
@@ -485,10 +444,28 @@
       editedText: null,
       timestampSource: 'estimated',
     }, fields);
-    const minute = Math.floor((seg.startMs || 0) / 60000);
-    const el = renderSegment(seg, false, seg.kind !== 'gap' && minute !== s.lastMinute);
-    if (seg.kind !== 'gap') s.lastMinute = minute;
-    $('caption-list').appendChild(el);
+    // 실시간 화면은 최신 자막이 위, 이전 자막이 아래. 시간은 1분 묶음마다 한 번 표시한다.
+    const list = $('caption-list');
+    const el = renderSegment(seg, false, false);
+    if (seg.kind === 'gap') {
+      list.prepend(el);
+      s.lastMinute = -1;
+      s.minuteGroup = null;
+    } else {
+      const minute = Math.floor((seg.startMs || 0) / 60000);
+      if (minute !== s.lastMinute || !s.minuteGroup) {
+        const group = document.createElement('div');
+        group.className = 'minute-group';
+        const time = document.createElement('span');
+        time.className = 'seg-time';
+        time.textContent = fmt(seg.startMs).slice(0, 5);
+        group.appendChild(time);
+        list.prepend(group);
+        s.minuteGroup = group;
+        s.lastMinute = minute;
+      }
+      s.minuteGroup.firstChild.after(el);
+    }
     $('caption-empty').hidden = true;
     saveSegment(s, seg);
     if (s.autoScroll) scrollToLatest(s); else $('btn-latest').hidden = false;
@@ -505,7 +482,7 @@
       const { seg, el } = s.lastFinal;
       seg.rawText = result.text;
       seg.endMs = result.endMs;
-      el.querySelector('.seg-text').textContent = result.text;
+      el.querySelector('.seg-text').textContent = byLine(result.text);
       saveSegment(s, seg);
       if (s.autoScroll) scrollToLatest(s);
       return;
@@ -609,8 +586,6 @@
     $('btn-stop').hidden = true;
     $('btn-history').disabled = false;
     $('btn-latest').hidden = true;
-    $('vad-status').hidden = true;
-    $('agc-note').hidden = true;
     $('interim').hidden = true;
     $('meter-fill').style.width = '0';
     $('caption-list').textContent = '';
@@ -723,7 +698,7 @@
       seg.editedText = value === seg.rawText ? null : value; // 원문(rawText)은 덮어쓰지 않는다
       area.remove();
       textEl.hidden = false;
-      textEl.textContent = segmentText(seg) || '(삭제된 문장)';
+      textEl.textContent = byLine(segmentText(seg)) || '(삭제된 문장)';
       div.classList.toggle('edited', seg.editedText != null);
       try {
         await storage.putSegment(seg);
@@ -1033,9 +1008,9 @@
   $('captions').addEventListener('scroll', () => {
     if (!session) return;
     const box = $('captions');
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
-    session.autoScroll = atBottom;
-    if (atBottom) $('btn-latest').hidden = true;
+    const atTop = box.scrollTop < 48; // 최신 자막은 맨 위에 있다
+    session.autoScroll = atTop;
+    if (atTop) $('btn-latest').hidden = true;
   });
   $('tab-captions').addEventListener('click', () => selectTab('captions'));
   $('tab-minutes').addEventListener('click', () => selectTab('minutes'));

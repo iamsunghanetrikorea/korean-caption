@@ -45,12 +45,10 @@
         <div id="live-info" hidden>
           <p class="status-row">
             <span id="stt-status" class="chip"></span>
-            <span id="vad-status" class="chip" hidden></span>
             <span id="save-status" class="chip"></span>
           </p>
           <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
           <p id="meter-note" class="hint" hidden>입력 레벨을 표시할 수 없습니다.</p>
-          <p id="agc-note" class="hint center" hidden></p>
           <p id="filename" class="filename"></p>
         </div>
 
@@ -62,10 +60,10 @@
         <h2>실시간 자막</h2>
         <div id="captions" class="captions" tabindex="0">
           <p id="caption-empty" class="hint">녹음을 시작하면 한국어 자막이 여기에 나타납니다.</p>
-          <div id="caption-list"></div>
           <p id="interim" class="interim" hidden></p>
+          <div id="caption-list"></div>
         </div>
-        <button id="btn-latest" type="button" class="btn small latest" hidden>↓ 최신 자막</button>
+        <button id="btn-latest" type="button" class="btn small latest" hidden>↑ 최신 자막</button>
       </div>
     </section>
 
