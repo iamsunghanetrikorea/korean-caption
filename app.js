@@ -227,7 +227,6 @@
 
     // 화면 전환
     $('setup').hidden = true;
-    $('start-hint').hidden = true;
     $('rec-title').hidden = false;
     $('rec-title').textContent = title;
     $('live-info').hidden = false;
@@ -466,7 +465,6 @@
 
   function resetRecordView() {
     $('setup').hidden = false;
-    $('start-hint').hidden = false;
     $('rec-title').hidden = true;
     $('live-info').hidden = true;
     $('timer').textContent = '00:00:00';
