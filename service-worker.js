@@ -1,6 +1,6 @@
 /* service-worker.js — 선택적 앱 셸 캐시.
    네트워크 우선, 실패 시 캐시. 음성 인식의 오프라인 동작이나 백그라운드 녹음을 가능하게 하지는 않는다. */
-const CACHE = 'korean-caption-v3';
+const CACHE = 'korean-caption-v4';
 const SHELL = [
   './',
   './index.html',

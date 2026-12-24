@@ -12,7 +12,8 @@
   // 안드로이드 Chrome은 녹음(getUserMedia)이 켜져 있으면 음성 인식이 마이크 소리를 받지 못한다.
   // 이런 기기에서는 마이크를 녹음에 쓰지 않고 자막만 기록한다(음성 파일 없음).
   const CAPTION_ONLY = stt.supported && /Android/i.test(navigator.userAgent);
-  const VERSION = '2026-12-24.15';
+  const VERSION = '2026-12-24.16';
+  const NATIVE_APP = !!window.KCNativeBridge; // 안드로이드 앱(네이티브 음성 인식, 내부 소리 캡처)
   const IDLE_TEXT = CAPTION_ONLY ? '자막 대기' : '녹음 대기';
 
   // 설정: 자막 언어와 입력 모드. 이 브라우저에 기억한다. 기본은 한국어, 마이크.
@@ -831,8 +832,8 @@
     }
   }
 
-  function downloadRequested(filename) {
-    $('download-msg').textContent = '다운로드 요청됨: ' + filename + ' — 기기에 실제로 저장되었는지는 브라우저의 다운로드 목록에서 확인하십시오.';
+  function downloadRequested(filename, saved) {
+    $('download-msg').textContent = saved === true ? '저장됨: 기기의 다운로드 폴더 · ' + filename : '다운로드 요청됨: ' + filename + ' — 기기에 실제로 저장되었는지는 브라우저의 다운로드 목록에서 확인하십시오.';
     $('download-msg').hidden = false;
   }
 
@@ -858,8 +859,7 @@
 
   function onSaveCaptions() {
     const name = current.meeting.files.captions;
-    storage.downloadText(captionsAsText(), name, 'text/plain');
-    downloadRequested(name);
+    downloadRequested(name, storage.downloadText(captionsAsText(), name, 'text/plain'));
   }
 
   // 자막을 기기의 공유 기능(메신저, 메일 등)으로 내보낸다. 사용자가 버튼을 누를 때만 실행된다.
@@ -923,8 +923,7 @@
 
   function onSaveMinutes() {
     const name = current.meeting.files.minutes;
-    storage.downloadText(current.meeting.minutes.content, name, 'text/markdown');
-    downloadRequested(name);
+    downloadRequested(name, storage.downloadText(current.meeting.minutes.content, name, 'text/markdown'));
   }
 
   async function onGenerate() {
@@ -1003,6 +1002,7 @@
   function inputHint() {
     if (prefs.input !== 'line') return '마이크: 기기의 마이크로 주변 말소리를 받습니다.';
     if (CAN_CAPTURE) return '라인인: 시작하면 소리를 받을 탭이나 화면을 고르는 창이 뜹니다. 유튜브 등 영상이 재생되는 탭을 고르고 "탭 오디오도 공유"를 켜면 그 소리가 자막으로 표시됩니다.';
+    if (NATIVE_APP) return '라인인: 이 폰에서 재생 중인 소리(유튜브 등)를 직접 받아 자막으로 표시합니다. 자막을 시작하면 화면 공유 허용 창이 뜨며, 허용해야 소리를 받을 수 있습니다(화면 영상은 쓰지 않습니다). 안드로이드 13 이상에서 동작하고, 소리 캡처를 막아 둔 앱의 소리는 받을 수 없습니다. 영상 옆에 자막을 띄우려면 분할 화면이나 팝업 창으로 이 앱을 여십시오.';
     if (CAPTION_ONLY) return '라인인: 유선·USB로 연결한 외부 소리 입력이나 다른 기기 스피커에서 나는 소리를 자막으로 표시합니다. 쉬지 않고 이어지는 말은 적당한 길이로 나눠 표시합니다. 안드로이드에서는 이 폰에서 재생 중인 영상의 소리를 앱이 직접 받을 수 없고, 자막을 시작하면 다른 앱의 재생이 멈출 수 있습니다.';
     return '라인인: 기기에 연결된 외부 입력의 소리를 음량·소음 보정 없이 그대로 받습니다. 이 브라우저는 재생 중인 탭의 소리를 직접 받는 기능을 지원하지 않습니다.';
   }

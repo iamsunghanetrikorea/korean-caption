@@ -8,7 +8,8 @@
   // 안드로이드 Chrome은 연속 인식에서 '지금까지 말한 전체'를 조금씩 늘려 가며 되풀이해 보내고,
   // 확정 여부 표시도 믿을 수 없다. 이 환경에서는 결과 목록을 이어 붙여 세션 전체 문장을 만들고(누적 방식),
   // 문장이 끝난 것부터 차례로 저장한다. 연속 인식을 유지해 인식이 끊기는 횟수를 줄인다.
-  const CUMULATIVE_MODE = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+  // 안드로이드 앱(네이티브 음성 인식)은 문장마다 확정 결과를 따로 보내므로 누적 방식을 쓰지 않는다.
+  const CUMULATIVE_MODE = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '') && !root.KCNativeBridge;
 
   // 문장이 끝나는 어미 뒤에서 문장을 나눈다(인식 결과에는 문장부호가 거의 없다).
   const SENTENCE_BREAK = /(습니다|입니다|합니다|됩니다|습니까|입니까|합니까|됩니까|했어요|었어요|았어요|해요|에요|예요|세요|네요|군요|거든요|까요|겠죠|이죠|하죠|[.?!。？！])(\s+)(?=[가-힣A-Za-z0-9])/g;
@@ -45,7 +46,7 @@
   }
 
   // 자동 재시도하면 안 되는 오류
-  const FATAL = ['not-allowed', 'service-not-allowed', 'language-not-supported'];
+  const FATAL = ['not-allowed', 'service-not-allowed', 'language-not-supported', 'capture-denied', 'capture-ended', 'capture-failed', 'capture-unsupported'];
   const STALL_MS = 60000; // 이 시간 동안 인식기가 아무 반응이 없으면 멈춘 것으로 보고 다시 시작
 
   const ERROR_TEXT = {
@@ -56,6 +57,10 @@
     'audio-capture': '음성 인식이 마이크를 사용할 수 없습니다. 녹음과 인식의 마이크 동시 사용을 지원하지 않는 기기일 수 있습니다.',
     'aborted': '음성 인식이 다른 동작에 의해 중단되었습니다.',
     'start-failed': '음성 인식을 시작하지 못했습니다.',
+    'capture-denied': '폰에서 재생 중인 소리를 받도록 허용하지 않았습니다. 다시 연결한 뒤 화면 공유 창에서 허용하십시오.',
+    'capture-ended': '폰에서 재생 중인 소리 받기가 끝났습니다.',
+    'capture-failed': '폰에서 재생 중인 소리를 받지 못했습니다.',
+    'capture-unsupported': '폰에서 재생 중인 소리의 자막은 안드로이드 13 이상에서 지원합니다.',
     'repeated-end': '음성 인식이 반복해서 바로 종료되었습니다.',
   };
 

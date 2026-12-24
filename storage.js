@@ -104,7 +104,14 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     },
+    // 안드로이드 앱에서는 다운로드 폴더에 바로 저장한다. 저장을 확인했으면 true.
     downloadText(text, filename, mime) {
+      const native = root.KCNativeBridge;
+      if (native && native.saveText) {
+        try {
+          if (native.saveText(filename, text, mime || 'text/plain')) return true;
+        } catch (e) { /* 아래 방식으로 대체 */ }
+      }
       storage.download(new Blob([text], { type: (mime || 'text/plain') + ';charset=utf-8' }), filename);
     },
   };
