@@ -30,7 +30,30 @@
 
     // 운영체제 기본 마이크. 반드시 사용자의 시작 조작 이후에만 호출한다.
     openMic() {
-      return navigator.mediaDevices.getUserMedia({ audio: true });
+      // 음성 레벨 자동 조정(AGC)과 소음 억제를 요청한다. ideal이므로 지원하지 않는 기기에서도 실패하지 않는다.
+      return navigator.mediaDevices.getUserMedia({
+        audio: {
+          autoGainControl: { ideal: true },
+          noiseSuppression: { ideal: true },
+          echoCancellation: { ideal: false },
+          channelCount: { ideal: 1 },
+        },
+      }).catch((err) => {
+        if (err && (err.name === 'OverconstrainedError' || err.name === 'TypeError')) {
+          return navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+        throw err;
+      });
+    },
+
+    // 음성 레벨 자동 조정이 실제로 적용됐는지. 알 수 없으면 null.
+    autoGainState(stream) {
+      try {
+        const settings = stream.getAudioTracks()[0].getSettings();
+        return typeof settings.autoGainControl === 'boolean' ? settings.autoGainControl : null;
+      } catch (e) {
+        return null;
+      }
     },
 
     stopStream(stream) {
@@ -62,7 +85,9 @@
       };
     },
 
-    // 입력 레벨(0~1)을 주기적으로 콜백한다. 사용할 수 없으면 콜백에 null을 한 번 전달한다.
+    // 입력 레벨과 음성 탐지 결과를 주기적으로 콜백한다. 사용할 수 없으면 null을 전달한다.
+    //   { level: 표시용 0~1(자동 스케일), raw: 실제 RMS, voiced: 지금 말소리, speech: 말소리 구간(짧은 끊김 포함) }
+    // 음성 탐지: 주변 소음 수준을 계속 추정하고(적응형 임계값), 음성 대역(300~3400Hz) 에너지 비율을 함께 본다.
     createMeter(stream, onLevel) {
       const Ctx = root.AudioContext || root.webkitAudioContext;
       if (!Ctx) { onLevel(null); return { close() {} }; }
@@ -71,19 +96,46 @@
         ctx = new Ctx();
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 512;
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.3;
         source.connect(analyser);
-        const buf = new Uint8Array(analyser.fftSize);
+        const time = new Uint8Array(analyser.fftSize);
+        const freq = new Uint8Array(analyser.frequencyBinCount);
+        const binHz = ctx.sampleRate / analyser.fftSize;
+        const lo = Math.floor(300 / binHz);
+        const hi = Math.ceil(3400 / binHz);
+        let floor = null; // 추정 소음 수준
+        let hang = 0;     // 말 사이 짧은 끊김을 이어 주는 유지 시간
+        let peak = 0.05;  // 표시용 자동 스케일 기준
         if (ctx.state === 'suspended') ctx.resume().catch(() => {});
         timer = setInterval(() => {
-          if (ctx.state !== 'running') { onLevel(null); return; }
-          analyser.getByteTimeDomainData(buf);
+          if (ctx.state !== 'running') {
+            ctx.resume().catch(() => {});
+            onLevel(null);
+            return;
+          }
+          analyser.getByteTimeDomainData(time);
           let sum = 0;
-          for (let i = 0; i < buf.length; i++) {
-            const v = (buf[i] - 128) / 128;
+          for (let i = 0; i < time.length; i++) {
+            const v = (time[i] - 128) / 128;
             sum += v * v;
           }
-          onLevel(Math.min(1, Math.sqrt(sum / buf.length) * 4));
+          const rms = Math.sqrt(sum / time.length);
+          analyser.getByteFrequencyData(freq);
+          let band = 0;
+          let total = 0;
+          for (let i = 1; i < freq.length; i++) {
+            const e = freq[i] * freq[i];
+            total += e;
+            if (i >= lo && i <= hi) band += e;
+          }
+          const ratio = total ? band / total : 0;
+          // 소음 수준은 조용해지면 빨리 내려가고, 시끄러워지면 천천히 올라간다.
+          floor = floor == null ? rms : rms < floor ? floor * 0.7 + rms * 0.3 : floor * 0.995 + rms * 0.005;
+          const voiced = rms > Math.max(floor * 3, 0.01) && ratio > 0.5;
+          if (voiced) hang = 5; else if (hang > 0) hang--;
+          peak = Math.max(rms, peak * 0.995, 0.02);
+          onLevel({ level: Math.min(1, rms / peak), raw: rms, voiced, speech: voiced || hang > 0 });
         }, 120);
       } catch (e) {
         onLevel(null);

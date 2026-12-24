@@ -21,7 +21,8 @@
     <!-- 시작 / 녹음 화면 -->
     <section id="view-record" class="view">
       <div class="panel">
-        <div id="setup">
+        <details id="setup" class="setup">
+          <summary><span class="setup-label">회의 설정</span> <span id="setup-info" class="setup-info"></span></summary>
           <label class="field">
             <span>회의 제목</span>
             <input id="title" type="text" maxlength="60" placeholder="미입력 시 오늘 날짜" autocomplete="off" enterkeyhint="done">
@@ -36,7 +37,7 @@
               <option value="0">수동 중지</option>
             </select>
           </label>
-        </div>
+        </details>
         <p id="rec-title" class="rec-title" hidden></p>
 
         <p id="timer" class="timer" aria-label="녹음 시간">00:00:00</p>
@@ -44,10 +45,12 @@
         <div id="live-info" hidden>
           <p class="status-row">
             <span id="stt-status" class="chip"></span>
+            <span id="vad-status" class="chip" hidden></span>
             <span id="save-status" class="chip"></span>
           </p>
           <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
           <p id="meter-note" class="hint" hidden>입력 레벨을 표시할 수 없습니다.</p>
+          <p id="agc-note" class="hint center" hidden></p>
           <p id="filename" class="filename"></p>
         </div>
 
@@ -75,6 +78,7 @@
         <div class="row">
           <button id="btn-play" type="button" class="btn">음성 재생</button>
           <button id="btn-save-audio" type="button" class="btn">음성 파일 저장</button>
+          <button id="btn-cancel" type="button" class="btn">취소</button>
         </div>
         <audio id="player" controls preload="none" hidden></audio>
         <p id="audio-msg" class="hint" hidden></p>

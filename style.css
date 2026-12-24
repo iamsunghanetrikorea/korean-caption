@@ -120,6 +120,13 @@ input:focus, select:focus, textarea:focus, .btn:focus-visible, .captions:focus-v
 .chip.wait { color: var(--warn-text); background: var(--warn-bg); }
 .filename { font-size: 1rem; color: var(--muted); word-break: break-all; text-align: center; }
 .hint { font-size: 1rem; color: var(--muted); }
+.hint.center { text-align: center; }
+.setup summary { min-height: 2.75rem; display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-weight: 600; list-style: none; }
+.setup summary::-webkit-details-marker { display: none; }
+.setup summary::before { content: "▸"; }
+.setup[open] summary::before { content: "▾"; }
+.setup-info { font-size: 1rem; font-weight: 400; color: var(--muted); }
+.setup[open] summary { margin-bottom: 0.5rem; }
 .warn, .notice { background: var(--warn-bg); color: var(--warn-text); padding: 0.6rem 0.8rem; border-radius: 0.5rem; font-size: 1rem; white-space: pre-line; }
 .notice { border-radius: 0; margin: 0; }
 
@@ -128,11 +135,12 @@ input:focus, select:focus, textarea:focus, .btn:focus-visible, .captions:focus-v
 
 .captions-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 45vh; padding: 0.8rem 1rem 0; }
 .captions { flex: 1; overflow-y: auto; margin-top: 0.4rem; padding-bottom: 1rem; min-height: 0; -webkit-overflow-scrolling: touch; }
-.seg { margin: 0 0 0.9rem; }
-.seg-time { display: block; font-size: 0.95rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.seg { margin: 0 0 0.45rem; }
+.seg:has(.seg-time) { margin-top: 0.9rem; }
+.seg-time { display: block; font-size: 0.95rem; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; border-top: 1px solid var(--line); padding-top: 0.3rem; margin-bottom: 0.15rem; }
 .seg-text { display: block; white-space: pre-wrap; }
 .seg.gap { color: var(--warn-text); background: var(--warn-bg); padding: 0.4rem 0.6rem; border-radius: 0.5rem; font-size: 1rem; }
-.seg.edited .seg-time::after { content: " · 수정됨"; }
+.seg.edited .seg-text::after { content: " (수정됨)"; font-size: 0.9rem; color: var(--muted); }
 .seg.editable .seg-text { cursor: text; border-bottom: 1px dashed var(--line); padding: 0.15rem 0; }
 .interim { color: var(--interim); font-style: italic; }
 .interim::before { content: "… "; }

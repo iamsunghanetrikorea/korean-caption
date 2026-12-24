@@ -18,6 +18,7 @@
   function show(view) {
     ['record', 'done', 'history'].forEach((v) => { $('view-' + v).hidden = v !== view; });
     if (view !== 'history') lastView = view;
+    if (view === 'record') refreshKnownMeetings();
     $('app-title').textContent = view === 'done' && current ? current.meeting.title
       : view === 'history' ? '기록' : '한국어자막';
     window.scrollTo(0, 0);
@@ -66,7 +67,8 @@
     return seg.editedText != null ? seg.editedText : seg.rawText;
   }
 
-  function renderSegment(seg, editable) {
+  // showTime: 1분 단위로 바뀔 때만 시간(HH:MM)을 표시한다.
+  function renderSegment(seg, editable, showTime) {
     const div = document.createElement('div');
     if (seg.kind === 'gap') {
       div.className = 'seg gap';
@@ -74,13 +76,16 @@
       return div;
     }
     div.className = 'seg' + (editable ? ' editable' : '') + (seg.editedText != null ? ' edited' : '');
-    const time = document.createElement('span');
-    time.className = 'seg-time';
-    time.textContent = fmt(seg.startMs);
+    if (showTime) {
+      const time = document.createElement('span');
+      time.className = 'seg-time';
+      time.textContent = fmt(seg.startMs).slice(0, 5);
+      div.appendChild(time);
+    }
     const text = document.createElement('span');
     text.className = 'seg-text';
     text.textContent = segmentText(seg) || '(삭제된 문장)';
-    div.append(time, text);
+    div.appendChild(text);
     if (editable) {
       text.tabIndex = 0;
       text.setAttribute('role', 'button');
@@ -127,6 +132,14 @@
     return '마이크를 열지 못했습니다. (' + (name || '알 수 없는 오류') + ')';
   }
 
+  // 파일명 충돌 확인용 목록. 시작 버튼을 누른 순간 기다리지 않도록 미리 읽어 둔다.
+  let knownMeetings = [];
+  function refreshKnownMeetings() {
+    return storage.listMeetings().then((list) => { knownMeetings = list; }, () => {});
+  }
+
+  const okButton = [{ label: '확인', value: true, primary: true }];
+
   async function onStart() {
     if (session) return;
     const btn = $('btn-start');
@@ -136,13 +149,12 @@
         await ask('녹음을 시작할 수 없습니다', [
           '마이크는 HTTPS 주소(또는 개발용 localhost)에서만 사용할 수 있습니다.',
           '현재 주소 또는 브라우저가 마이크 사용을 지원하지 않습니다.',
-        ], [{ label: '확인', value: true, primary: true }]);
+        ], okButton);
         return;
       }
       const format = audio.pickFormat();
       if (!format) {
-        await ask('녹음을 시작할 수 없습니다', ['이 브라우저는 음성 녹음(MediaRecorder)을 지원하지 않습니다.'],
-          [{ label: '확인', value: true, primary: true }]);
+        await ask('녹음을 시작할 수 없습니다', ['이 브라우저는 음성 녹음(MediaRecorder)을 지원하지 않습니다.'], okButton);
         return;
       }
 
@@ -155,33 +167,38 @@
         }
       });
 
+      // 자막 인식을 버튼을 누른 동작 안에서 가장 먼저 시작한다.
+      // (모바일은 먼저 시작한 쪽이 마이크 소리를 받고, iOS는 사용자 동작 안에서만 인식을 시작할 수 있다.)
+      const s = createSession(format, limitMin);
+
       let stream;
       try {
         stream = await audio.openMic();
       } catch (err) {
-        await ask('마이크를 사용할 수 없습니다', [micErrorText(err)], [{ label: '확인', value: true, primary: true }]);
+        await abortSession(s);
+        await ask('마이크를 사용할 수 없습니다', [micErrorText(err)], okButton);
         return;
       }
-
+      if (session !== s || s.stopping) { audio.stopStream(stream); return; }
       try {
-        await beginSession(stream, format, limitMin);
+        attachRecording(s, stream, format);
       } catch (err) {
         audio.stopStream(stream);
-        session = null;
-        resetRecordView();
-        await ask('녹음을 시작하지 못했습니다', [String((err && err.message) || err)], [{ label: '확인', value: true, primary: true }]);
+        await abortSession(s);
+        await ask('녹음을 시작하지 못했습니다', [String((err && err.message) || err)], okButton);
       }
     } finally {
       if (!session) btn.disabled = false;
     }
   }
 
-  async function beginSession(stream, format, limitMin) {
+  // 기다림 없이(동기) 회의 기록과 화면을 만들고 자막 인식을 시작한다.
+  function createSession(format, limitMin) {
     const now = new Date();
     const p = util.pad;
     const userTitle = $('title').value.trim();
     const title = userTitle || now.getFullYear() + p(now.getMonth() + 1) + p(now.getDate()); // 미입력 시 오늘 날짜(예: 20261226)
-    const names = makeNames(now, userTitle, format.ext, await storage.listMeetings());
+    const names = makeNames(now, userTitle, format.ext, knownMeetings);
 
     const meeting = {
       id: uuid(),
@@ -195,35 +212,40 @@
       segmentCount: 0,
       minutes: { content: '', status: 'not-generated' },
     };
-    await storage.saveMeeting(meeting);
 
     const s = {
-      meeting, stream,
+      meeting,
+      stream: null,
+      recorder: null,
+      meter: null,
       startAt: Date.now(),
+      recStartedAt: 0,
       chunkSeq: 0,
       segSeq: 0,
-      writeChain: Promise.resolve(),
-      segChain: Promise.resolve(),
       lastChunkAt: Date.now(),
       gapStart: 0,           // 자막이 인식되지 않는 구간의 시작(ms). 인식 중이면 null
       lastFinal: null,       // { seg, el }
+      lastMinute: -1,        // 자막 시간 표시는 1분 단위
       autoScroll: true,
       stopping: false,
       saveFailed: false,
       sttPrompt: false,
+      sttState: 'idle',
+      captionOnly: false,    // 자막 우선으로 전환해 녹음을 멈춘 상태
+      // 음성 탐지와 자막 감시
+      gotSttResult: false,
+      speechSinceResult: 0,  // 자막 결과 없이 말소리가 감지된 누적 시간(ms)
+      deafStrikes: 0,
+      conflictHandled: false,
+      inputPeak: 0,
+      meterOk: false,
+      silentWarned: false,
       wakeLock: null,
     };
     s.elapsed = () => Date.now() - s.startAt;
+    s.writeChain = storage.saveMeeting(meeting).catch(() => {});
+    s.segChain = s.writeChain;
     session = s;
-
-    s.recorder = audio.createRecorder(stream, format, {
-      onChunk: (blob) => onChunk(s, blob),
-      onError: () => stopRecording('녹음 중 오류가 발생해 녹음을 종료했습니다.'),
-    });
-    stream.getAudioTracks().forEach((track) => {
-      track.addEventListener('ended', () => stopRecording('마이크 연결이 끊겨 녹음을 종료했습니다.'));
-    });
-    s.recorder.start();
 
     // 화면 전환
     $('setup').hidden = true;
@@ -231,8 +253,7 @@
     $('rec-title').textContent = title;
     $('live-info').hidden = false;
     $('filename').textContent = names.audio;
-    $('rec-status').textContent = '● 녹음 중';
-    $('rec-status').classList.add('recording');
+    $('rec-status').textContent = '마이크 준비 중…';
     $('btn-start').hidden = true;
     $('btn-stop').hidden = false;
     $('btn-stop').disabled = false;
@@ -241,13 +262,10 @@
     $('caption-empty').hidden = false;
     $('caption-empty').textContent = stt.supported ? '말소리가 인식되면 자막이 여기에 나타납니다.' : '이 브라우저는 실시간 자막을 지원하지 않아 녹음만 진행 중입니다.';
     setChip($('save-status'), '자동 저장 대기', '');
+    setChip($('vad-status'), '음성 탐지 준비', '');
+    $('vad-status').hidden = false;
     $('meter-note').hidden = true;
-
-    s.meter = audio.createMeter(stream, (level) => {
-      if (level == null) { $('meter-note').hidden = false; return; }
-      $('meter-note').hidden = true;
-      $('meter-fill').style.width = Math.round(level * 100) + '%';
-    });
+    $('agc-note').hidden = true;
 
     if (stt.supported) {
       s.stt = stt.create({
@@ -263,7 +281,112 @@
 
     s.timer = setInterval(() => tick(s), 500);
     tick(s);
+    return s;
+  }
+
+  // 마이크 스트림을 받아 녹음, 입력 레벨, 음성 탐지를 붙인다.
+  function attachRecording(s, stream, format) {
+    s.stream = stream;
+    s.recorder = audio.createRecorder(stream, format, {
+      onChunk: (blob) => onChunk(s, blob),
+      onError: () => stopRecording('녹음 중 오류가 발생해 녹음을 종료했습니다.'),
+    });
+    stream.getAudioTracks().forEach((track) => {
+      track.addEventListener('ended', () => { if (!s.captionOnly) stopRecording('마이크 연결이 끊겨 녹음을 종료했습니다.'); });
+    });
+    s.recorder.start();
+    if (s.segSeq === 0) s.startAt = Date.now(); // 권한 대기 시간은 녹음 시간에서 뺀다
+    s.recStartedAt = Date.now();
+    s.lastChunkAt = Date.now();
+    $('rec-status').textContent = '● 녹음 중';
+    $('rec-status').classList.add('recording');
+
+    const agc = audio.autoGainState(stream);
+    $('agc-note').textContent = agc === true ? '음성 레벨 자동 조정: 켜짐'
+      : agc === false ? '음성 레벨 자동 조정: 이 기기에서 적용되지 않음' : '음성 레벨 자동 조정: 요청함(적용 여부 확인 불가)';
+    $('agc-note').hidden = false;
+
+    s.meter = audio.createMeter(stream, (info) => {
+      if (session !== s || s.captionOnly) return;
+      if (info == null) { $('meter-note').hidden = false; return; }
+      s.meterOk = true;
+      $('meter-note').hidden = true;
+      $('meter-fill').style.width = Math.round(info.level * 100) + '%';
+      s.inputPeak = Math.max(s.inputPeak, info.raw);
+      setChip($('vad-status'), info.speech ? '음성 감지' : '무음', info.speech ? 'ok' : '');
+      if (info.voiced && s.sttState === 'listening') s.speechSinceResult += 120;
+    });
     requestWakeLock(s);
+  }
+
+  // 시작 도중 실패: 만든 기록을 지우고 첫 화면으로 돌아간다.
+  async function abortSession(s) {
+    s.stopping = true;
+    clearInterval(s.timer);
+    try {
+      if (s.stt) await s.stt.stop();
+      await s.segChain;
+      await storage.deleteMeeting(s.meeting.id);
+    } catch (e) { /* 남은 기록은 다음 실행 때 정리된다 */ }
+    if (session === s) session = null;
+    resetRecordView();
+  }
+
+  async function restartStt(s) {
+    await s.stt.stop();
+    if (session === s && !s.stopping) s.stt.start();
+  }
+
+  // 말소리는 들어오는데 자막이 없거나, 자막은 나오는데 녹음에 소리가 없는 경우를 찾아낸다.
+  function watchdog(s) {
+    if (!s.stt || !s.recorder || s.captionOnly || !s.meterOk) return;
+    if (!s.silentWarned && s.gotSttResult && Date.now() - s.recStartedAt > 10000 && s.inputPeak < 0.002) {
+      s.silentWarned = true;
+      s.meeting.audio.silentSuspected = true;
+      notice('자막은 인식되지만 녹음에는 소리가 들어오지 않고 있습니다. 이 기기는 자막과 녹음이 마이크를 동시에 쓰지 못하는 것으로 보입니다. 자막은 계속 저장됩니다.', true);
+    }
+    if (s.sttPrompt || s.conflictHandled || s.speechSinceResult < 8000) return;
+    s.speechSinceResult = 0;
+    s.deafStrikes += 1;
+    if (s.deafStrikes === 1) restartStt(s);
+    else promptConflict(s);
+  }
+
+  async function promptConflict(s) {
+    s.sttPrompt = true;
+    const choice = await ask('자막이 음성을 받지 못하고 있습니다', [
+      '말소리는 감지되지만 자막 인식 결과가 없습니다. 이 기기는 녹음과 자막 인식이 마이크를 동시에 쓰지 못하는 것으로 보입니다.',
+      '자막 우선을 선택하면 녹음을 멈추고 자막만 기록합니다. 지금까지 녹음된 음성은 보존됩니다.',
+    ], [
+      { label: '자막 우선 (녹음 중단)', value: 'caption', primary: true },
+      { label: '녹음만 계속 (자막 끄기)', value: 'record' },
+      { label: '둘 다 계속 시도', value: 'both' },
+    ]);
+    s.sttPrompt = false;
+    if (session !== s || s.stopping) return;
+    s.conflictHandled = true;
+    if (choice === 'caption') switchToCaptionOnly(s);
+    else if (choice === 'record') s.stt.stop();
+  }
+
+  // 녹음을 멈추고 마이크를 자막 인식에 넘긴다.
+  async function switchToCaptionOnly(s) {
+    s.captionOnly = true;
+    const at = s.elapsed();
+    await s.recorder.stop();
+    await s.writeChain;
+    audio.stopStream(s.stream);
+    if (s.meter) s.meter.close();
+    if (session !== s || s.stopping) return;
+    s.meeting.audio.stoppedAtMs = at;
+    s.meeting.audio.durationMs = at;
+    s.writeChain = s.writeChain.then(() => storage.saveMeeting(s.meeting)).catch(() => {});
+    $('rec-status').textContent = '자막만 기록 중 · 녹음 중단됨';
+    $('rec-status').classList.remove('recording');
+    $('vad-status').hidden = true;
+    $('agc-note').hidden = true;
+    $('meter-fill').style.width = '0';
+    restartStt(s);
   }
 
   async function requestWakeLock(s) {
@@ -286,10 +409,12 @@
       return;
     }
     // 화면 표시가 아니라 실제 녹음기 상태와 대조한다.
+    if (!s.recorder || s.captionOnly) return;
     if (s.recorder.state === 'inactive') {
       stopRecording('녹음이 예기치 않게 중단되어 저장된 부분까지 정리했습니다.');
       return;
     }
+    watchdog(s);
     if (Date.now() - s.lastChunkAt > CHUNK_STALE_MS) {
       setChip($('save-status'), '오디오 수신 없음 · 녹음 상태 확인 필요', 'bad');
     }
@@ -333,6 +458,7 @@
 
   function onInterim(s, text) {
     if (session !== s) return;
+    if (text) { s.gotSttResult = true; s.speechSinceResult = 0; s.deafStrikes = 0; }
     const el = $('interim');
     el.textContent = text;
     el.hidden = !text;
@@ -359,7 +485,9 @@
       editedText: null,
       timestampSource: 'estimated',
     }, fields);
-    const el = renderSegment(seg, false);
+    const minute = Math.floor((seg.startMs || 0) / 60000);
+    const el = renderSegment(seg, false, seg.kind !== 'gap' && minute !== s.lastMinute);
+    if (seg.kind !== 'gap') s.lastMinute = minute;
     $('caption-list').appendChild(el);
     $('caption-empty').hidden = true;
     saveSegment(s, seg);
@@ -369,6 +497,9 @@
 
   function onFinal(s, result) {
     if (session !== s) return;
+    s.gotSttResult = true;
+    s.speechSinceResult = 0;
+    s.deafStrikes = 0;
     // 같은 발화의 누적 재전송이면 새 문장을 추가하지 않고 직전 문장을 갱신한다.
     if (result.replacesPrevious && s.lastFinal) {
       const { seg, el } = s.lastFinal;
@@ -394,6 +525,7 @@
 
   function onSttState(s, state, detail) {
     if (session !== s) return;
+    s.sttState = state;
     const chip = $('stt-status');
     if (state === 'listening') {
       closeGap(s, s.elapsed());
@@ -402,7 +534,8 @@
     }
     if (s.gapStart == null) s.gapStart = s.elapsed();
     if (state === 'connecting') {
-      setChip(chip, '자막 연결 중', 'wait');
+      // 원인 파악을 돕도록 오류 코드를 함께 보여 준다(무음 종료는 정상이라 제외).
+      setChip(chip, '자막 연결 중' + (detail.error && detail.error !== 'no-speech' ? ' · ' + detail.error : ''), 'wait');
     } else if (state === 'stopped') {
       setChip(chip, '자막 중단', 'bad');
       if (!s.stopping) promptSttStopped(s, detail);
@@ -441,12 +574,13 @@
     const m = s.meeting;
     try {
       if (s.stt) await s.stt.stop();        // 마지막 인식 결과까지 받는다
-      await s.recorder.stop();              // 마지막 dataavailable → stop
+      if (s.recorder) await s.recorder.stop(); // 마지막 dataavailable → stop
       const endMs = s.elapsed();
       closeGap(s, endMs);
       await s.writeChain;
       await s.segChain;
-      m.audio.durationMs = endMs;
+      if (!s.captionOnly) m.audio.durationMs = endMs;
+      m.totalMs = endMs;
       m.status = 'completed';
       m.endedAt = new Date().toISOString();
       await storage.saveMeeting(m);
@@ -475,6 +609,8 @@
     $('btn-stop').hidden = true;
     $('btn-history').disabled = false;
     $('btn-latest').hidden = true;
+    $('vad-status').hidden = true;
+    $('agc-note').hidden = true;
     $('interim').hidden = true;
     $('meter-fill').style.width = '0';
     $('caption-list').textContent = '';
@@ -519,6 +655,8 @@
         ? '오디오 누락 가능 구간: ' + fmt(g.fromMs) + ' ~ ' + fmt(g.toMs) + ' (' + g.reason + ')'
         : '오디오 누락: ' + (g.atMs != null ? fmt(g.atMs) + ' 부근 ' : '조각 ' + g.seq + ' ') + '(' + g.reason + ')');
     });
+    if (a.stoppedAtMs != null) warns.push('자막 우선으로 전환해 ' + fmt(a.stoppedAtMs) + ' 이후에는 녹음된 음성이 없습니다.');
+    if (a.silentSuspected) warns.push('녹음 중 마이크 입력이 감지되지 않았습니다. 음성 파일에 소리가 없을 수 있습니다.');
     if (!a.chunks) warns.push('저장된 음성 데이터가 없습니다.');
     $('done-warn').textContent = warns.join('\n');
     $('done-warn').hidden = !warns.length;
@@ -536,7 +674,12 @@
       p.textContent = '저장된 자막이 없습니다.';
       list.appendChild(p);
     }
-    segments.forEach((seg) => list.appendChild(renderSegment(seg, true)));
+    let lastMinute = -1;
+    segments.forEach((seg) => {
+      const minute = Math.floor((seg.startMs || 0) / 60000);
+      list.appendChild(renderSegment(seg, true, seg.kind !== 'gap' && minute !== lastMinute));
+      if (seg.kind !== 'gap') lastMinute = minute;
+    });
 
     const hasMinutes = !!meeting.minutes.content;
     $('minutes-text').value = meeting.minutes.content || '';
@@ -746,6 +889,29 @@
     minutesTimer = setTimeout(() => saveMinutes(target), 700);
   }
 
+  // 완료 화면의 [취소]: 이 녹음을 저장하지 않고 버린다(확인 후 삭제).
+  async function onCancel() {
+    const target = current;
+    const ok = await ask('녹음 취소', ['"' + target.meeting.title + '"의 녹음, 자막, 회의록을 저장하지 않고 삭제합니다. 되돌릴 수 없습니다.'],
+      [{ label: '삭제하고 첫 화면으로', value: true, danger: true }, { label: '돌아가기', value: false, primary: true }]);
+    if (!ok || current !== target) return;
+    releaseAudio();
+    current = null;
+    try {
+      await storage.deleteMeeting(target.meeting.id);
+    } catch (e) {
+      notice('기록을 삭제하지 못했습니다.');
+    }
+    $('title').value = '';
+    updateSetupSummary();
+    show('record');
+  }
+
+  function updateSetupSummary() {
+    const title = $('title').value.trim();
+    $('setup-info').textContent = (title || '제목: 오늘 날짜') + ' · ' + $('limit').selectedOptions[0].textContent;
+  }
+
   /* ---------- 기록 화면 ---------- */
 
   const STATUS_BADGE = { recovered: '복구됨(불완전)', recording: '녹음 중 또는 중단됨' };
@@ -879,12 +1045,16 @@
   $('btn-save-minutes').addEventListener('click', onSaveMinutes);
   $('btn-share-captions').addEventListener('click', onShareCaptions);
   $('btn-generate').addEventListener('click', onGenerate);
+  $('btn-cancel').addEventListener('click', onCancel);
+  $('limit').addEventListener('change', updateSetupSummary);
+  $('title').addEventListener('input', updateSetupSummary);
   $('minutes-text').addEventListener('input', onMinutesInput);
   $('btn-new').addEventListener('click', () => {
     releaseAudio();
     current = null;
     notice('');
     $('title').value = '';
+    updateSetupSummary();
     show('record');
   });
   $('player').addEventListener('error', () => {
@@ -904,6 +1074,7 @@
     navigator.serviceWorker.register('service-worker.js').catch(() => {});
   }
 
+  updateSetupSummary();
   show('record');
   recover();
 })();
