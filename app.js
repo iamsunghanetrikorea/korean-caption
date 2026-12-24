@@ -12,7 +12,7 @@
   // 안드로이드 Chrome은 녹음(getUserMedia)이 켜져 있으면 음성 인식이 마이크 소리를 받지 못한다.
   // 이런 기기에서는 마이크를 녹음에 쓰지 않고 자막만 기록한다(음성 파일 없음).
   const CAPTION_ONLY = stt.supported && /Android/i.test(navigator.userAgent);
-  const VERSION = '2026-12-24.13';
+  const VERSION = '2026-12-24.14';
   const IDLE_TEXT = CAPTION_ONLY ? '자막 대기' : '녹음 대기';
 
   function durationOf(m) { return m.totalMs || (m.audio && m.audio.durationMs) || 0; }
@@ -585,6 +585,7 @@
       await s.segChain;
       if (!s.captionOnly) m.audio.durationMs = endMs;
       m.totalMs = endMs;
+      if (s.stt) m.diag = { version: VERSION, ua: navigator.userAgent, log: s.stt.getLog() };
       m.status = 'completed';
       m.endedAt = new Date().toISOString();
       await storage.saveMeeting(m);
@@ -850,6 +851,31 @@
     }
   }
 
+  // 가장 최근 기록의 음성 인식 진단 정보를 보낸다(문제 원인 파악용).
+  async function onShareDiag() {
+    const say = (t) => { $('diag-msg').textContent = t; $('diag-msg').hidden = false; };
+    const meetings = await storage.listMeetings();
+    const m = meetings.find((x) => x.diag);
+    if (!m) { say('진단 정보가 있는 기록이 없습니다. 자막을 한 번 기록한 뒤 다시 누르십시오.'); return; }
+    const text = ['한국어자막 진단', '버전 ' + m.diag.version, m.diag.ua, '기록 ' + m.title + ' · ' + fmt(durationOf(m)) + ' · 자막 ' + (m.segmentCount || 0) + '문장', '']
+      .concat(m.diag.log.map((e) => JSON.stringify(e))).join('\n');
+    try {
+      if (navigator.share) {
+        const file = new File([text], '한국어자막_진단.txt', { type: 'text/plain' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ title: '한국어자막 진단', files: [file] });
+        else await navigator.share({ title: '한국어자막 진단', text });
+        say('진단 정보 보내기 요청됨.');
+      } else {
+        storage.downloadText(text, '한국어자막_진단.txt', 'text/plain');
+        say('진단 정보 파일 다운로드를 요청했습니다.');
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      storage.downloadText(text, '한국어자막_진단.txt', 'text/plain');
+      say('보내지 못해 파일 다운로드를 요청했습니다.');
+    }
+  }
+
   function onSaveMinutes() {
     const name = current.meeting.files.minutes;
     storage.downloadText(current.meeting.minutes.content, name, 'text/markdown');
@@ -1071,6 +1097,7 @@
   $('btn-save-minutes').addEventListener('click', onSaveMinutes);
   $('btn-share').addEventListener('click', onShare);
   $('btn-generate').addEventListener('click', onGenerate);
+  $('btn-diag').addEventListener('click', onShareDiag);
   $('btn-cancel').addEventListener('click', onCancel);
   $('limit').addEventListener('change', updateSetupSummary);
   $('title').addEventListener('input', updateSetupSummary);

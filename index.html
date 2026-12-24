@@ -127,7 +127,11 @@
         <p id="storage-info" class="hint"></p>
         <p id="version" class="hint"></p>
         <p class="hint">기록은 이 브라우저 내부에만 보관됩니다. 브라우저 데이터 삭제나 용량 한도로 사라질 수 있으니 중요한 회의는 파일로 내려받아 두십시오.</p>
-        <button id="btn-back" type="button" class="btn">← 돌아가기</button>
+        <div class="row">
+          <button id="btn-back" type="button" class="btn">← 돌아가기</button>
+          <button id="btn-diag" type="button" class="btn">진단 정보 보내기</button>
+        </div>
+        <p id="diag-msg" class="hint" hidden></p>
       </div>
       <div id="history-list"></div>
     </section>

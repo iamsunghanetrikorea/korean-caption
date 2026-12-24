@@ -5,10 +5,16 @@
 
   const Recognition = root.SpeechRecognition || root.webkitSpeechRecognition || null;
 
-  // 안드로이드 Chrome은 연속 인식(continuous)에서 같은 발화를 조각조각 '최종 결과'로 되풀이해 보내
-  // 자막이 중복되거나 빠진다. 이 환경에서는 한 번에 한 발화만 인식하고(발화 단위 방식),
-  // 발화가 끝나면 그 문장을 저장한 뒤 곧바로 다음 인식을 시작한다.
-  const UTTERANCE_MODE = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+  // 안드로이드 Chrome은 연속 인식에서 '지금까지 말한 전체'를 조금씩 늘려 가며 되풀이해 보내고,
+  // 확정 여부 표시도 믿을 수 없다. 이 환경에서는 결과 목록을 이어 붙여 세션 전체 문장을 만들고(누적 방식),
+  // 문장이 끝난 것부터 차례로 저장한다. 연속 인식을 유지해 인식이 끊기는 횟수를 줄인다.
+  const CUMULATIVE_MODE = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+
+  // 문장이 끝나는 어미 뒤에서 문장을 나눈다(인식 결과에는 문장부호가 거의 없다).
+  const SENTENCE_BREAK = /(습니다|입니다|합니다|됩니다|습니까|입니까|합니까|됩니까|했어요|었어요|았어요|해요|에요|예요|세요|네요|군요|거든요|까요|겠죠|이죠|하죠|[.?!。？！])(\s+)(?=[가-힣A-Za-z0-9])/g;
+  function splitSentences(text) {
+    return String(text || '').replace(SENTENCE_BREAK, '$1\n').split('\n').map((t) => t.trim()).filter(Boolean);
+  }
 
   // 자동 재시도하면 안 되는 오류
   const FATAL = ['not-allowed', 'service-not-allowed', 'language-not-supported'];
@@ -47,6 +53,8 @@
     let interimStartMs = null; // 현재 발화의 추정 시작 시간
     let lastFinal = null;      // { text, at, sessionId }
     let stopResolve = null;
+    let committed = 0;         // 누적 방식: 이 세션에서 이미 저장한 문장 수
+    const diag = [];           // 진단용 인식 이벤트 기록
     let lastEventAt = 0;       // 인식기의 마지막 반응 시각
     let selfAbort = false;     // 멈춤 감지로 직접 중단한 경우(실패로 세지 않음)
     let stallTimer = null;
@@ -86,36 +94,56 @@
     function flushPending() {
       const text = pendingInterim;
       pendingInterim = '';
-      if (!text || (lastFinal && lastFinal.sessionId === sessionId && lastFinal.text === text)) return;
+      if (!text || (!CUMULATIVE_MODE && lastFinal && lastFinal.sessionId === sessionId && lastFinal.text === text)) return;
       emitFinal(text, false, pendingIndex);
       provisionalIndex = pendingIndex;
     }
 
-    // 발화 단위 방식: 결과 목록에서 지금까지의 발화 전체를 뽑는다(앞 조각이 뒤 조각에 포함되면 버린다).
-    function utteranceText(results) {
+    // 누적 방식: 결과 목록에서 이 세션에서 말한 전체 문장을 만든다.
+    // 뒤 조각이 앞 조각을 늘리거나 고쳐 쓴 것이면 앞 조각을 버리고, 새 발화면 이어 붙인다.
+    function assemble(results) {
       const parts = [];
       for (let i = 0; i < results.length; i++) {
         if (!results[i] || !results[i][0]) continue;
         const t = String(results[i][0].transcript || '').replace(/\s+/g, ' ').trim();
-        if (t) parts.push(t);
+        if (!t) continue;
+        const last = parts[parts.length - 1];
+        if (last != null && (t.indexOf(last) === 0 || last.indexOf(t) === 0 || sameUtterance(last, t))) {
+          if (t.length >= last.length || !sameUtterance(last, t) || last.indexOf(t) !== 0) parts[parts.length - 1] = t.length >= last.length ? t : last;
+        } else {
+          parts.push(t);
+        }
       }
-      const kept = parts.filter((t, i) => !parts.some((u, j) => j > i && u.indexOf(t) === 0));
-      return kept.join(' ');
+      return parts.join(' ');
+    }
+
+    function note(ev, extra) {
+      if (diag.length >= 600) diag.shift();
+      diag.push(Object.assign({ t: Math.round(handlers.now() / 100) / 10, ev }, extra || {}));
     }
 
     function onResult(e) {
       lastEventAt = Date.now();
       gotResult = true;
       fails = 0;
-      if (UTTERANCE_MODE) {
-        // 확정 여부 표시를 믿지 않고, 발화가 끝날 때(onend) 한 문장으로 저장한다.
-        const current = utteranceText(e.results);
-        if (current) {
-          if (interimStartMs == null) interimStartMs = handlers.now();
-          pendingInterim = current;
-          pendingIndex = null;
+      try {
+        const lr = e.results[e.results.length - 1];
+        note('result', { idx: e.resultIndex, n: e.results.length, fin: !!(lr && lr.isFinal), conf: lr && lr[0] ? Math.round((lr[0].confidence || 0) * 100) / 100 : null, text: lr && lr[0] ? String(lr[0].transcript || '').slice(-40) : '' });
+      } catch (err) { /* 진단 기록 실패는 무시 */ }
+      if (CUMULATIVE_MODE) {
+        const full = assemble(e.results);
+        if (!full) { handlers.onInterim(pendingInterim); return; }
+        const sentences = splitSentences(full);
+        // 다음 문장이 시작됐으면 앞 문장은 끝난 것으로 보고 바로 저장한다.
+        while (committed < sentences.length - 1) {
+          emitFinal(sentences[committed], false, null);
+          committed += 1;
         }
-        handlers.onInterim(pendingInterim);
+        const rest = sentences.slice(committed).join(' ');
+        if (rest && interimStartMs == null) interimStartMs = handlers.now();
+        pendingInterim = rest;
+        pendingIndex = null;
+        handlers.onInterim(rest);
         return;
       }
       let interim = '';
@@ -170,6 +198,7 @@
 
     function onEnd() {
       rec = null;
+      note('end', { pending: pendingInterim ? pendingInterim.slice(-40) : '' });
       // 확정되지 못하고 인식이 끝난 임시 자막은 버리지 않고 확정문으로 저장한다.
       flushPending();
       pendingInterim = '';
@@ -204,6 +233,7 @@
       sessionStartedAt = Date.now();
       lastEventAt = Date.now();
       gotResult = false;
+      committed = 0;
       emitted = new Map();
       pendingIndex = null;
       provisionalIndex = null;
@@ -211,14 +241,14 @@
       try {
         rec = new Recognition();
         rec.lang = 'ko-KR';
-        rec.continuous = !UTTERANCE_MODE;
+        rec.continuous = true;
         rec.interimResults = true;
         rec.maxAlternatives = 1;
-        rec.onstart = () => { lastEventAt = Date.now(); setState('listening'); };
+        rec.onstart = () => { lastEventAt = Date.now(); note('start'); setState('listening'); };
         rec.onspeechstart = () => { lastEventAt = Date.now(); };
         rec.onsoundstart = () => { lastEventAt = Date.now(); };
         rec.onresult = onResult;
-        rec.onerror = (e) => { lastEventAt = Date.now(); lastError = (e && e.error) || 'unknown'; };
+        rec.onerror = (e) => { lastEventAt = Date.now(); lastError = (e && e.error) || 'unknown'; note('error', { code: lastError }); };
         rec.onend = onEnd;
         rec.start();
       } catch (e) {
@@ -248,6 +278,7 @@
           }
         }, 5000);
       },
+      getLog() { return diag.slice(); },
       // 화면으로 돌아왔을 때 등: 인식기가 꺼져 있으면 즉시 다시 시작한다.
       kick() {
         if (wanted && !rec && !retryTimer) begin();
