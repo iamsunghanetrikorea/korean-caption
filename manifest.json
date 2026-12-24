@@ -1,0 +1,15 @@
+{
+  "name": "한국어자막",
+  "short_name": "한국어자막",
+  "description": "한국어 회의 녹음, 실시간 자막, 회의록 작성",
+  "lang": "ko",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f5f7",
+  "theme_color": "#14213d",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

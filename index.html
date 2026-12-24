@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14213d">
+  <title>한국어자막</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="app-title">한국어자막</h1>
+    <button id="btn-history" type="button" class="btn small">기록</button>
+  </header>
+
+  <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+  <main>
+    <!-- 시작 / 녹음 화면 -->
+    <section id="view-record" class="view">
+      <div class="panel">
+        <div id="setup">
+          <label class="field">
+            <span>회의 제목</span>
+            <input id="title" type="text" maxlength="60" placeholder="미입력 시 오늘 날짜" autocomplete="off" enterkeyhint="done">
+          </label>
+          <label class="field">
+            <span>녹음 시간</span>
+            <select id="limit">
+              <option value="60">1시간</option>
+              <option value="120" selected>2시간</option>
+              <option value="240">4시간</option>
+              <option value="480">8시간</option>
+              <option value="0">수동 중지</option>
+            </select>
+          </label>
+        </div>
+        <p id="rec-title" class="rec-title" hidden></p>
+        <p id="start-hint" class="hint">녹음 전 참여자 동의를 확인하십시오. 실시간 자막은 음성이 브라우저 제공사 서버로 전송될 수 있습니다.</p>
+
+        <p id="timer" class="timer" aria-label="녹음 시간">00:00:00</p>
+        <p id="rec-status" class="status-main">녹음 대기</p>
+        <div id="live-info" hidden>
+          <p class="status-row">
+            <span id="stt-status" class="chip"></span>
+            <span id="save-status" class="chip"></span>
+          </p>
+          <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
+          <p id="meter-note" class="hint" hidden>입력 레벨을 표시할 수 없습니다.</p>
+          <p id="filename" class="filename"></p>
+        </div>
+
+        <button id="btn-start" type="button" class="btn primary big">● 녹음 시작</button>
+        <button id="btn-stop" type="button" class="btn danger big" hidden>■ 녹음 중지</button>
+      </div>
+
+      <div class="captions-wrap">
+        <h2>실시간 자막</h2>
+        <div id="captions" class="captions" tabindex="0">
+          <p id="caption-empty" class="hint">녹음을 시작하면 한국어 자막이 여기에 나타납니다.</p>
+          <div id="caption-list"></div>
+          <p id="interim" class="interim" hidden></p>
+        </div>
+        <button id="btn-latest" type="button" class="btn small latest" hidden>↓ 최신 자막</button>
+      </div>
+    </section>
+
+    <!-- 완료 화면 -->
+    <section id="view-done" class="view" hidden>
+      <div class="panel">
+        <p id="done-status" class="status-main"></p>
+        <p id="done-file" class="filename"></p>
+        <p id="done-warn" class="warn" hidden></p>
+        <div class="row">
+          <button id="btn-play" type="button" class="btn">음성 재생</button>
+          <button id="btn-save-audio" type="button" class="btn">음성 파일 저장</button>
+        </div>
+        <audio id="player" controls preload="none" hidden></audio>
+        <p id="audio-msg" class="hint" hidden></p>
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button id="tab-captions" type="button" role="tab" class="tab active" aria-selected="true">실시간 자막 기록</button>
+        <button id="tab-minutes" type="button" role="tab" class="tab" aria-selected="false">회의록</button>
+      </div>
+
+      <div id="pane-captions" class="pane">
+        <p class="hint">문장을 누르면 수정할 수 있습니다. 원문은 따로 보존됩니다.</p>
+        <div id="done-captions"></div>
+      </div>
+
+      <div id="pane-minutes" class="pane" hidden>
+        <button id="btn-generate" type="button" class="btn primary">회의록 작성</button>
+        <p id="minutes-msg" class="hint">회의록 작성 후 수정할 수 있습니다.</p>
+        <textarea id="minutes-text" rows="16" spellcheck="false" hidden aria-label="회의록 내용"></textarea>
+        <p id="minutes-save" class="hint" hidden></p>
+      </div>
+
+      <div class="panel footer-actions">
+        <div class="row">
+          <button id="btn-save-captions" type="button" class="btn">자막 저장</button>
+          <button id="btn-save-minutes" type="button" class="btn">회의록 저장</button>
+          <button id="btn-share-captions" type="button" class="btn">자막 보내기</button>
+        </div>
+        <p id="download-msg" class="hint" hidden></p>
+        <button id="btn-new" type="button" class="btn primary">새 녹음</button>
+      </div>
+    </section>
+
+    <!-- 기록 화면 -->
+    <section id="view-history" class="view" hidden>
+      <div class="panel">
+        <p id="storage-info" class="hint"></p>
+        <p class="hint">기록은 이 브라우저 내부에만 보관됩니다. 브라우저 데이터 삭제나 용량 한도로 사라질 수 있으니 중요한 회의는 파일로 내려받아 두십시오.</p>
+        <button id="btn-back" type="button" class="btn">← 돌아가기</button>
+      </div>
+      <div id="history-list"></div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+      <div id="modal-actions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <script src="storage.js"></script>
+  <script src="audio.js"></script>
+  <script src="stt.js"></script>
+  <script src="minutes.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
